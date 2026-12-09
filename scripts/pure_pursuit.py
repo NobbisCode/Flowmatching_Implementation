@@ -15,7 +15,16 @@ Test mode (built-in path, relative to where the robot stands at start):
 Path mode (wait for paths, e.g. from flow matching, on /fm_path):
     python3 pure_pursuit.py
   Every new path replaces the current one. The robot stops at the end of
-  each path and waits for the next one.
+  each path and waits for the next one. The path's header.frame_id decides
+  its frame ("odom" if empty, or e.g. "map").
+
+Map-fixed paths (SLAM drift correction):
+    python3 pure_pursuit.py --test sharp_right --path-frame map
+  The robot's own pose always comes from odometry (smooth, no jumps). A path
+  given in "map" stays fixed on the SLAM map: every control step it is
+  converted into odom coordinates with the latest map -> odom transform from
+  slam_toolbox (via tf2). When SLAM corrects the odometry drift, the target
+  points move in odom - the robot's pose never jumps.
 
 Optional: --log run.csv writes pose, command and tracking error per step.
 The path being followed is republished on /pp_path for RViz.
@@ -34,6 +43,8 @@ try:
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile
     from rclpy.signals import SignalHandlerOptions
+    from rclpy.time import Time
+    from tf2_ros import Buffer, TransformException, TransformListener
 except ImportError:
     # No ROS 2 here (e.g. on a Windows PC). The geometry helpers and
     # PurePursuitCore still work, so plot_paths.py can import this file.
@@ -41,6 +52,8 @@ except ImportError:
     Node = object
     PoseStamped = Twist = Odometry = Path = None
     DurabilityPolicy = QoSProfile = SignalHandlerOptions = None
+    Time = Buffer = TransformListener = None
+    TransformException = Exception
 
 
 # --------------------------------------------------------------------------
@@ -87,8 +100,8 @@ def make_test_path(kind):
         length, amp = 2.5, 0.4
         return [(x, amp * (1 - math.cos(math.pi * x / length)))
                 for x in (length * i / 100 for i in range(101))]
-    if kind == "sharp_right":  # 1.5 m straight, then a 90 degree corner, 1.0 m to the right
-        return [(0.0, 0.0), (1.5, 0.0), (1.5, -1.0)]
+    if kind == "sharp_right":  # 2.0 m straight, then a 90 degree corner, 1.5 m to the right
+        return [(0.0, 0.0), (2.0, 0.0), (2.0, -1.5)]
     raise ValueError(kind)
 
 
@@ -112,6 +125,13 @@ class PurePursuitCore:
     def set_path(self, points):
         self.path = resample(points, self.spacing)
         self.idx = 0
+
+    def replace_path(self, points):
+        """Swap in the same path at a new position (e.g. after a SLAM
+        correction). Points must already be resampled; the progress along
+        the path (self.idx) is kept, so the robot does not start over."""
+        self.path = list(points)
+        self.idx = min(self.idx, max(0, len(self.path) - 1))
 
     def compute(self, x, y, yaw):
         path, n = self.path, len(self.path)
@@ -189,6 +209,13 @@ class PurePursuitNode(Node):
         self.create_subscription(Path, args.path_topic, self.on_path, 10)
         self.create_timer(1.0 / args.rate, self.step)
 
+        # tf2: gives us the map -> odom correction published by slam_toolbox.
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+
+        self.ref_path = []          # path in its own frame (e.g. map), resampled
+        self.path_frame = "odom"    # frame of ref_path
+        self.applied_tf = None      # odom <- path_frame transform last applied
         self.pose = None
         self.last_odom = 0.0
         self.active = False
@@ -199,7 +226,8 @@ class PurePursuitNode(Node):
         if args.log:
             self.log_file = open(args.log, "w", newline="")
             self.log = csv.writer(self.log_file)
-            self.log.writerow(["t", "x", "y", "yaw", "v", "w", "look_x", "look_y", "cte", "idx"])
+            self.log.writerow(["t", "x", "y", "yaw", "v", "w", "look_x", "look_y", "cte", "idx",
+                               "corr_x", "corr_y", "corr_yaw"])
 
         if args.test:
             self.get_logger().info(f"Test mode '{args.test}': waiting for odometry ...")
@@ -213,39 +241,81 @@ class PurePursuitNode(Node):
         self.pose = (p.position.x, p.position.y, yaw_from_quaternion(p.orientation))
         self.last_odom = time.time()
         if self.args.test and not self.active and not self.finished:
-            local = make_test_path(self.args.test)
-            self.start_path(to_world(local, *self.pose), "odom")
+            # Test path relative to where the robot stands, first in odom ...
+            pts = to_world(make_test_path(self.args.test), *self.pose)
+            frame = self.args.path_frame
+            if frame != "odom":
+                # ... then pinned to the map, so later SLAM corrections apply.
+                tf = self.lookup_2d(frame, "odom")
+                if tf is None:
+                    self.get_logger().warn(
+                        f"Waiting for the {frame} -> odom transform "
+                        "(is slam_toolbox running?) ...", throttle_duration_sec=2.0)
+                    return
+                pts = to_world(pts, *tf)
+            self.start_path(pts, frame)
 
     def on_path(self, msg: Path):
         if self.args.test:
             return
-        frame = msg.header.frame_id
-        if frame and frame != "odom":
-            self.get_logger().warn(
-                f"Path frame is '{frame}', but this controller works in 'odom'. "
-                "Points are used as-is.")
+        frame = msg.header.frame_id or "odom"
         pts = [(ps.pose.position.x, ps.pose.position.y) for ps in msg.poses]
         if not pts:
             self.get_logger().warn("Empty path received - stopping.")
             self.active = False
             self.send(0.0, 0.0)
             return
-        self.start_path(pts, frame or "odom")
+        self.start_path(pts, frame)
 
     def start_path(self, pts, frame):
-        self.core.set_path(pts)
+        self.ref_path = resample(pts, self.core.spacing)
+        self.path_frame = frame
+        self.applied_tf = None
+        self.core.path, self.core.idx = [], 0
+        if frame == "odom":
+            self.core.replace_path(self.ref_path)
         self.active = True
-        viz = Path()
+        viz = Path()  # shown in its own frame, e.g. fixed on the map in RViz
         viz.header.frame_id = frame
         viz.header.stamp = self.get_clock().now().to_msg()
-        for x, y in self.core.path:
+        for x, y in self.ref_path:
             ps = PoseStamped()
             ps.header = viz.header
             ps.pose.position.x, ps.pose.position.y = x, y
             ps.pose.orientation.w = 1.0
             viz.poses.append(ps)
         self.viz_pub.publish(viz)
-        self.get_logger().info(f"Following new path with {len(self.core.path)} points.")
+        self.get_logger().info(
+            f"Following new path with {len(self.ref_path)} points (frame '{frame}').")
+
+    def lookup_2d(self, target, source):
+        """Latest target <- source transform as (x, y, yaw), or None."""
+        try:
+            t = self.tf_buffer.lookup_transform(target, source, Time())
+        except TransformException:
+            return None
+        tr = t.transform.translation
+        return (tr.x, tr.y, yaw_from_quaternion(t.transform.rotation))
+
+    def update_path_in_odom(self):
+        """Re-project the map-fixed path into odom with the newest correction.
+        Returns False if there is no transform yet (robot must hold still)."""
+        if self.path_frame == "odom":
+            return True
+        tf = self.lookup_2d("odom", self.path_frame)
+        if tf is None:
+            if self.applied_tf is None:
+                self.get_logger().warn(
+                    f"No {self.path_frame} -> odom transform yet - holding still.",
+                    throttle_duration_sec=2.0)
+                return False
+            self.get_logger().warn("Transform lookup failed - using the last one.",
+                                   throttle_duration_sec=2.0)
+            return True
+        if tf != self.applied_tf:
+            self.core.replace_path(to_world(self.ref_path, *tf))
+            self.applied_tf = tf
+        return True
 
     # ---- control loop ----------------------------------------------------
 
@@ -257,16 +327,21 @@ class PurePursuitNode(Node):
             self.get_logger().warn("No fresh odometry - holding still.",
                                    throttle_duration_sec=2.0)
             return
+        if not self.update_path_in_odom():
+            self.send(0.0, 0.0)
+            return
 
         x, y, yaw = self.pose
         v, w, info = self.core.compute(x, y, yaw)
         self.send(v, w)
 
         if self.log_file:
+            cx, cy, cyaw = self.applied_tf or (0.0, 0.0, 0.0)
             self.log.writerow([f"{time.time() - self.t0:.3f}", f"{x:.4f}", f"{y:.4f}",
                                f"{yaw:.4f}", f"{v:.4f}", f"{w:.4f}",
                                f"{info['look'][0]:.4f}", f"{info['look'][1]:.4f}",
-                               f"{info['cte']:.4f}", self.core.idx])
+                               f"{info['cte']:.4f}", self.core.idx,
+                               f"{cx:.4f}", f"{cy:.4f}", f"{cyaw:.4f}"])
 
         if info["done"]:
             self.active = False
@@ -295,6 +370,9 @@ def main():
     p = argparse.ArgumentParser(description="Pure pursuit path follower for the Scout Mini.")
     p.add_argument("--test", choices=TEST_PATHS,
                    help="drive a built-in test path instead of waiting for one")
+    p.add_argument("--path-frame", default="odom",
+                   help="frame the --test path is fixed in: 'odom' (default) or 'map' "
+                        "(follows SLAM corrections)")
     p.add_argument("--v-max", type=float, default=0.3, help="max forward speed [m/s]")
     p.add_argument("--v-min", type=float, default=0.05, help="min forward speed while driving [m/s]")
     p.add_argument("--w-max", type=float, default=1.0, help="max turn speed [rad/s]")

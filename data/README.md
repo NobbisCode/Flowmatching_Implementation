@@ -111,3 +111,14 @@ n = d["n_rays"][k]
 r = d["ranges"][k, :n]
 a = d["angle_min"][k] + np.arange(n) * d["angle_increment"][k]
 ```
+
+## `test_linear_01/`, `test_linear_02/` – Testfahrten geradeaus (02.12.2026)
+
+**Aufnahme:** Fahrgestell-Topics ohne Lidar: `/odom` (`nav_msgs/Odometry`), `/scout_status`,
+`/rc_status`, `/diagnostics`.
+
+| Aufnahme | Start | Dauer | `/odom`-Nachrichten |
+|---|---|---|---|
+| `test_linear_01` | 14:29:19 | 194,0 s | 9705 |
+| `test_linear_02` | 14:32:58 | 52,1 s | 2606 |
+
