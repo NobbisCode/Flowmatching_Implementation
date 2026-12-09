@@ -73,8 +73,7 @@ x = 0,074 m, y = 0, z = 0,08 m, ohne Rotation.
 | `~/scout_ws/src/ugv_sdk` | AgileX-SDK, spricht das CAN-Protokoll | `github.com/agilexrobotics/ugv_sdk` |
 | `~/scout_ws/src/scoutmini_launch` | Launch-File und Konfiguration (`rplidar.yaml`, `scout_base.yaml`, `slam_toolbox.yaml`, `realsense.yaml`) | `git-ce.rwth-aachen.de:ccps/lab/devices/agilex/scoutmini_ws` |
 | `~/fm_ws/src/Flowmatching_Implementation` | **Dieses Repo** (Klon von GitHub), u. a. `scripts/scout_control.py` und `scripts/pure_pursuit.py` | `github.com/NobbisCode/Flowmatching_Implementation` |
-| `~/fm_ws/*.py` | Ursprüngliche, unversionierte Kopien von `scout_control.py` und `pure_pursuit.py`. Veraltet, maßgeblich ist das Repo. | – |
-| `~/bags` | Aufgezeichnete rosbags | – |
+| `~/bags` | Zwischenablage für neue Aufnahmen (wird bei Bedarf angelegt). Fertige Aufnahmen kommen nach `data/` im Repo. | – |
 
 ### Start
 
@@ -168,7 +167,16 @@ ausführen und auch `/cmd_vel` oder `/fm_path` senden.
 - UDP vom Roboter zum PC kommt **nicht** an, auch nicht mit `ROS_STATIC_PEERS=192.168.2.90`.
 - Ursache: die **Hyper-V-Firewall von WSL** (`firewall=true` in `.wslconfig`) blockiert eingehendes UDP.
 
-**Lösung** (eine der beiden):
+**Lösung, empfohlen:** Nur UDP vom Roboter durchlassen (Admin-PowerShell, einmalig, bleibt dauerhaft):
+
+```powershell
+New-NetFirewallHyperVRule -Name ROS2-Scout -DisplayName "ROS 2 DDS vom Scout Mini" -Direction Inbound `
+  -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol UDP `
+  -RemoteAddresses 192.168.2.90,192.168.90.1 -Action Allow
+# rückgängig: Remove-NetFirewallHyperVRule -Name ROS2-Scout
+```
+
+**Alternativ, gröber** (öffnet WSL für alle eingehenden Verbindungen, eine der beiden):
 
 ```powershell
 # Admin-PowerShell: eingehende Verbindungen für WSL erlauben
