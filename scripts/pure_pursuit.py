@@ -248,7 +248,7 @@ class PurePursuitNode(Node):
                 # ... then pinned to the map, so later SLAM corrections apply.
                 tf = self.lookup_2d(frame, "odom")
                 if tf is None:
-                    self.get_logger().warn(
+                    self.get_logger().warning(
                         f"Waiting for the {frame} -> odom transform "
                         "(is slam_toolbox running?) ...", throttle_duration_sec=2.0)
                     return
@@ -261,7 +261,7 @@ class PurePursuitNode(Node):
         frame = msg.header.frame_id or "odom"
         pts = [(ps.pose.position.x, ps.pose.position.y) for ps in msg.poses]
         if not pts:
-            self.get_logger().warn("Empty path received - stopping.")
+            self.get_logger().warning("Empty path received - stopping.")
             self.active = False
             self.send(0.0, 0.0)
             return
@@ -305,11 +305,11 @@ class PurePursuitNode(Node):
         tf = self.lookup_2d("odom", self.path_frame)
         if tf is None:
             if self.applied_tf is None:
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"No {self.path_frame} -> odom transform yet - holding still.",
                     throttle_duration_sec=2.0)
                 return False
-            self.get_logger().warn("Transform lookup failed - using the last one.",
+            self.get_logger().warning("Transform lookup failed - using the last one.",
                                    throttle_duration_sec=2.0)
             return True
         if tf != self.applied_tf:
@@ -324,7 +324,7 @@ class PurePursuitNode(Node):
             return
         if self.pose is None or time.time() - self.last_odom > self.args.odom_timeout:
             self.send(0.0, 0.0)
-            self.get_logger().warn("No fresh odometry - holding still.",
+            self.get_logger().warning("No fresh odometry - holding still.",
                                    throttle_duration_sec=2.0)
             return
         if not self.update_path_in_odom():
