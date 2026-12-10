@@ -2,33 +2,44 @@
 """
 =====================================================================
 mpc_robot_run.py  –  MPC-Regler auf dem ECHTEN Scout Mini ausprobieren
+                     (mit optionaler RViz-Visualisierung, ROS1)
 =====================================================================
 
-LÄUFT AUF: dem Roboter (ccps@scoutmini), ohne ROS.
-BRAUCHT:   mpc_simulation.py im selben Ordner, außerdem numpy und scipy.
-           Der Roboter wird über dieselbe Python-Schnittstelle gesteuert wie in
-           deinem Beispiel scout_control.py (pyagxrobots, ScoutMiniBase).
+LÄUFT AUF: dem Roboter (ccps@scoutmini).
+BRAUCHT:   mpc_simulation.py im selben Ordner, numpy und scipy.
+           Für --viz zusätzlich ROS1 (rospy, tf, roscore läuft).
 
-AUFRUFE (im Repo-Ordner, z. B. cd ~/fm_ws/src/Flowmatching_Implementation/scripts):
+AUFRUFE:
     python3 mpc_robot_run.py                 # TROCKENTEST: Roboter bleibt stehen
+    python3 mpc_robot_run.py --viz           # Trockentest + RViz
     python3 mpc_robot_run.py --check         # Vorzeichen-Test (fährt kurz!)
     python3 mpc_robot_run.py --go            # echter Test: 3 m geradeaus, 0,3 m/s
-    python3 mpc_robot_run.py --go --path curve      # Ausweichbogen 4 m, 1 m nach links
+    python3 mpc_robot_run.py --go --viz      # echt fahren + RViz
+    python3 mpc_robot_run.py --go --path curve
     python3 mpc_robot_run.py --go --path random --seed 7 --points 5
+
+RVIZ (mit --viz):
+    Terminal 1: roscore
+    Terminal 2: rviz
+    Terminal 3: python3 mpc_robot_run.py --viz
+    In RViz: Fixed Frame = odom
+        Add -> Path  -> /mpc/path   (Sollpfad)
+        Add -> Path  -> /mpc/trail  (gefahrener Weg)
+        Add -> Path  -> /mpc/pred   (MPC-Vorhersage)
+        Add -> Pose  -> /mpc/pose   (Roboterpose)
+        Add -> TF
+    Roboter und RViz auf verschiedenen Rechnern/VM:
+        export ROS_MASTER_URI=http://<IP-Roboter>:11311
+        export ROS_IP=<eigene IP>
+        (UTM: Netzwerk auf "Bridged" stellen)
 
 WIE FUNKTIONIERT ES?
     1. Der Roboter meldet seine Geschwindigkeit v und Drehrate w (Radsensoren).
     2. Daraus wird die Position fortlaufend berechnet (Koppelnavigation).
        Start = (0, 0), Blickrichtung = x-Achse. Der Pfad beginnt genau dort.
-    3. Der MPC-Regler (aus mpc_simulation.py) berechnet alle 0,1 s neue Werte für
-       v und w und schickt sie an den Roboter (Befehl wird alle 20 ms wiederholt).
-    4. Alles wird in logs/*.csv gespeichert. Auswerten am Mac mit plot_robot_log.py.
-
-WICHTIG ZUR GENAUIGKEIT:
-    Die Position kommt nur aus den Radsensoren. Beim Skid-Steering rutschen die
-    Räder, besonders in Kurven, und die Position DRIFTET mit der Zeit.
-    Deshalb: kurze Strecken (bis ca. 5 m). Der gemessene Fehler im Log ist der
-    Fehler laut Schätzung. Die echte Abweichung misst du mit dem Zollstock am Ziel.
+    3. Der MPC-Regler berechnet alle 0,1 s neue Werte für v und w und schickt
+       sie an den Roboter (Befehl wird alle 20 ms wiederholt).
+    4. Alles wird in logs/*.csv gespeichert.
 
 SICHERHEIT (eingebaut):
     - Ohne --go bewegt sich der Roboter NICHT (Trockentest in der Simulation).
@@ -54,6 +65,78 @@ TICK = 0.02            # Befehle werden alle 20 ms (50 Hz) gesendet
 CTRL_EVERY = 5         # alle 5 Ticks (= 0,1 s) rechnet der MPC neu
 MAX_SPEED_CAP = 1.0    # harte Obergrenze für --vmax [m/s]
 ABORT_DISTANCE = 1.0   # Abbruch, wenn weiter als 1 m vom Pfad [m]
+
+
+# ---------------------------------------------------------------------
+# RViz-Visualisierung (ROS1)
+# ---------------------------------------------------------------------
+class RvizViz:
+    """Publiziert Pfad, Trail, Vorhersage, Pose und TF (odom -> base_link)."""
+
+    def __init__(self, path, frame='odom'):
+        import rospy
+        import tf
+        from nav_msgs.msg import Path
+        from geometry_msgs.msg import PoseStamped
+        self.rospy, self.tf = rospy, tf
+        self.Path, self.PoseStamped = Path, PoseStamped
+        self.frame = frame
+
+        # disable_signals=True: Strg+C bleibt ein normaler KeyboardInterrupt
+        rospy.init_node('mpc_viz', anonymous=True, disable_signals=True)
+        self.path_pub = rospy.Publisher('/mpc/path', Path, queue_size=1, latch=True)
+        self.trail_pub = rospy.Publisher('/mpc/trail', Path, queue_size=1)
+        self.pred_pub = rospy.Publisher('/mpc/pred', Path, queue_size=1)
+        self.pose_pub = rospy.Publisher('/mpc/pose', PoseStamped, queue_size=1)
+        self.br = tf.TransformBroadcaster()
+
+        # Sollpfad (einmalig, latched)
+        ref = Path()
+        ref.header.frame_id = frame
+        ref.header.stamp = rospy.Time.now()
+        ref.poses = [self._pose(x, y, 0.0) for x, y in path[:, :2]]
+        self.path_pub.publish(ref)
+
+        self.trail = Path()
+        self.trail.header.frame_id = frame
+
+    def _pose(self, x, y, th):
+        m = self.PoseStamped()
+        m.header.frame_id = self.frame
+        m.header.stamp = self.rospy.Time.now()
+        m.pose.position.x = float(x)
+        m.pose.position.y = float(y)
+        q = self.tf.transformations.quaternion_from_euler(0, 0, float(th))
+        m.pose.orientation.x, m.pose.orientation.y = q[0], q[1]
+        m.pose.orientation.z, m.pose.orientation.w = q[2], q[3]
+        return m
+
+    def publish_tf(self, pose):
+        """Jeden Tick (50 Hz): Transform odom -> base_link."""
+        self.br.sendTransform((pose[0], pose[1], 0.0),
+                              self.tf.transformations.quaternion_from_euler(
+                                  0, 0, pose[2]),
+                              self.rospy.Time.now(), 'base_link', self.frame)
+
+    def publish_state(self, pose, pred=None):
+        """Bei jeder MPC-Rechnung (10 Hz): Pose, Trail, Vorhersage."""
+        p = self._pose(pose[0], pose[1], pose[2])
+        self.pose_pub.publish(p)
+        self.trail.header.stamp = p.header.stamp
+        self.trail.poses.append(p)
+        self.trail_pub.publish(self.trail)
+
+        if pred is not None:
+            try:
+                arr = np.asarray(pred, float)
+                if arr.ndim == 2 and arr.shape[1] >= 2:
+                    msg = self.Path()
+                    msg.header.frame_id = self.frame
+                    msg.header.stamp = p.header.stamp
+                    msg.poses = [self._pose(r[0], r[1], 0.0) for r in arr]
+                    self.pred_pub.publish(msg)
+            except Exception:
+                pass                       # Vorhersage-Anzeige ist nicht kritisch
 
 
 # ---------------------------------------------------------------------
@@ -198,6 +281,10 @@ def main():
                    help='ECHT fahren (ohne --go: Trockentest ohne Bewegung)')
     p.add_argument('--check', action='store_true',
                    help='Vorzeichen-Test (fährt kurz, mit --go oder im Trockentest)')
+    p.add_argument('--viz', action='store_true',
+                   help='RViz-Visualisierung (ROS1, roscore muss laufen)')
+    p.add_argument('--frame', default='odom',
+                   help='RViz Fixed Frame (Standard: odom)')
     p.add_argument('--path', default='straight',
                    help='straight (Standard), curve, random, sine, hairpin, ...')
     p.add_argument('--length', type=float, default=3.0,
@@ -254,6 +341,17 @@ def main():
           f'(+ = links)  plus ca. 0,5 m Sicherheitsabstand')
     print(f'Max. Geschwindigkeit {args.vmax} m/s, max. Drehrate {args.wmax} rad/s')
 
+    # --- RViz ---
+    viz = None
+    if args.viz:
+        try:
+            viz = RvizViz(path, frame=args.frame)
+            print(f'RViz-Visualisierung aktiv (Fixed Frame = {args.frame}).')
+        except Exception as exc:
+            print(f'WARNUNG: RViz-Visualisierung nicht möglich ({exc!r}).\n'
+                  f'         Läuft roscore? Ist ROS1 installiert? Weiter ohne RViz.')
+            viz = None
+
     if real:
         confirm('\nACHTUNG: Der Roboter fährt jetzt WIRKLICH. Fläche frei? '
                 'Not-Aus in Reichweite?')
@@ -300,6 +398,13 @@ def main():
             pose[1] += v_meas * np.sin(th_mid) * dt
             pose[2] = sim.wrap_angle(pose[2] + w_meas * dt)
 
+            # 1b. RViz: TF jeden Tick
+            if viz is not None:
+                try:
+                    viz.publish_tf(pose)
+                except Exception:
+                    pass
+
             # 2. alle 0,1 s: MPC rechnet neu
             if tick % CTRL_EVERY == 0:
                 t0 = time.perf_counter()
@@ -308,6 +413,13 @@ def main():
                 cte = sim.cross_track_error(path, pose[:2])
                 errs.append(cte)
                 solves.append(solve_ms)
+
+                if viz is not None:
+                    try:
+                        viz.publish_state(pose, _pred)
+                    except Exception:
+                        pass
+
                 if remaining < 0.1:
                     reason = 'Ziel erreicht'
                     break
