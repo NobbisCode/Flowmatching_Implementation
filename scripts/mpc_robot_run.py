@@ -57,15 +57,34 @@ SICHERHEIT (eingebaut):
     - Not-Aus / Fernbedienung immer in Reichweite halten.
 """
 
+
 import argparse
 import csv
 import os
 import sys
 import time
+import math
 
 import numpy as np
+import rclpy
+
+from geometry_msgs.msg import PoseStamped, Twist, TransformStamped
+from nav_msgs.msg import Odometry, Path, OccupancyGrid
+
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.signals import SignalHandlerOptions
+from rclpy.time import Time
+
+from tf2_ros import (
+    Buffer,
+    TransformException,
+    TransformListener,
+    TransformBroadcaster
+)
 
 import mpc_simulation as sim
+
 
 TICK = 0.02            # Befehle werden alle 20 ms (50 Hz) gesendet
 CTRL_EVERY = 5         # alle 5 Ticks (= 0,1 s) rechnet der MPC neu
@@ -76,57 +95,88 @@ ABORT_DISTANCE = 1.0   # Abbruch, wenn weiter als 1 m vom Pfad [m]
 # ---------------------------------------------------------------------
 # RViz-Visualisierung (ROS1)
 # ---------------------------------------------------------------------
-class RvizViz:
-    """Publiziert Pfad, Trail, Vorhersage, Pose und TF (odom -> base_link)."""
 
-    def __init__(self, path, frame='odom'):
-        import rospy
-        import tf
-        from nav_msgs.msg import Path
-        from geometry_msgs.msg import PoseStamped
-        self.rospy, self.tf = rospy, tf
-        self.Path, self.PoseStamped = Path, PoseStamped
+class RvizViz:
+    """ROS2-Visualisierung für RViz."""
+
+    def __init__(self, path, node, frame='odom'):
+
+        self.node = node
         self.frame = frame
 
-        # ROS-Knoten nur initialisieren, falls noch keiner läuft.
-        # Bei echter Fahrt initialisiert RosLocalization den Knoten zuerst.
-        if not rospy.core.is_initialized():
-            rospy.init_node('mpc_robot_run', anonymous=True, disable_signals=True)
-        self.path_pub = rospy.Publisher('/mpc/path', Path, queue_size=1, latch=True)
-        self.trail_pub = rospy.Publisher('/mpc/trail', Path, queue_size=1)
-        self.pred_pub = rospy.Publisher('/mpc/pred', Path, queue_size=1)
-        self.pose_pub = rospy.Publisher('/mpc/pose', PoseStamped, queue_size=1)
-        self.br = tf.TransformBroadcaster()
+        self.Path = Path
+        self.PoseStamped = PoseStamped
 
-        # Sollpfad (einmalig, latched)
+        self.path_pub = node.create_publisher(
+            Path, '/mpc/path', 10
+        )
+        self.trail_pub = node.create_publisher(
+            Path, '/mpc/trail', 10
+        )
+        self.pred_pub = node.create_publisher(
+            Path, '/mpc/pred', 10
+        )
+        self.pose_pub = node.create_publisher(
+            PoseStamped, '/mpc/pose', 10
+        )
+
+        self.br = TransformBroadcaster(node)
+
         ref = Path()
         ref.header.frame_id = frame
-        ref.header.stamp = rospy.Time.now()
-        ref.poses = [self._pose(x, y, 0.0) for x, y in path[:, :2]]
+        ref.header.stamp = node.get_clock().now().to_msg()
+
+        ref.poses = [
+            self._pose(x, y, 0.0)
+            for x, y in path[:, :2]
+        ]
+
         self.path_pub.publish(ref)
 
         self.trail = Path()
         self.trail.header.frame_id = frame
 
     def _pose(self, x, y, th):
+
         m = self.PoseStamped()
         m.header.frame_id = self.frame
-        m.header.stamp = self.rospy.Time.now()
+        m.header.stamp = self.node.get_clock().now().to_msg()
+
         m.pose.position.x = float(x)
         m.pose.position.y = float(y)
-        q = self.tf.transformations.quaternion_from_euler(0, 0, float(th))
-        m.pose.orientation.x, m.pose.orientation.y = q[0], q[1]
-        m.pose.orientation.z, m.pose.orientation.w = q[2], q[3]
+
+        # Yaw -> Quaternion
+        m.pose.orientation.x = 0.0
+        m.pose.orientation.y = 0.0
+        m.pose.orientation.z = float(np.sin(th / 2.0))
+        m.pose.orientation.w = float(np.cos(th / 2.0))
+
         return m
 
     def publish_tf(self, pose):
-        """Jeden Tick (50 Hz): Transform odom -> base_link."""
-        self.br.sendTransform((pose[0], pose[1], 0.0),self.tf.transformations.quaternion_from_euler(0, 0, pose[2]),self.rospy.Time.now(), 'base_link', self.frame)
+
+        msg = TransformStamped()
+
+        msg.header.stamp = self.node.get_clock().now().to_msg()
+        msg.header.frame_id = self.frame
+        msg.child_frame_id = 'base_link'
+
+        msg.transform.translation.x = float(pose[0])
+        msg.transform.translation.y = float(pose[1])
+        msg.transform.translation.z = 0.0
+
+        msg.transform.rotation.x = 0.0
+        msg.transform.rotation.y = 0.0
+        msg.transform.rotation.z = float(np.sin(pose[2] / 2.0))
+        msg.transform.rotation.w = float(np.cos(pose[2] / 2.0))
+
+        self.br.sendTransform(msg)
 
     def publish_state(self, pose, pred=None):
-        """Bei jeder MPC-Rechnung (10 Hz): Pose, Trail, Vorhersage."""
+
         p = self._pose(pose[0], pose[1], pose[2])
         self.pose_pub.publish(p)
+
         self.trail.header.stamp = p.header.stamp
         self.trail.poses.append(p)
         self.trail_pub.publish(self.trail)
@@ -134,14 +184,21 @@ class RvizViz:
         if pred is not None:
             try:
                 arr = np.asarray(pred, float)
+
                 if arr.ndim == 2 and arr.shape[1] >= 2:
                     msg = self.Path()
                     msg.header.frame_id = self.frame
                     msg.header.stamp = p.header.stamp
-                    msg.poses = [self._pose(r[0], r[1], 0.0) for r in arr]
+
+                    msg.poses = [
+                        self._pose(r[0], r[1], 0.0)
+                        for r in arr
+                    ]
+
                     self.pred_pub.publish(msg)
+
             except Exception:
-                pass                       # Vorhersage-Anzeige ist nicht kritisch
+                pass
 
 
 # ---------------------------------------------------------------------
@@ -196,45 +253,60 @@ class DryRobot:
 # ---------------------------------------------------------------------
 # ROS-Lokalisierung: /odom + /map + TF
 # ---------------------------------------------------------------------
-class RosLocalization:
-    """
-    Liest die Geschwindigkeit aus /odom und die SLAM-korrigierte Pose aus TF.
 
-    /map ist ein nav_msgs/OccupancyGrid und liefert den Karten-Frame.
-    Die globale Pose entsteht über TF: map_frame -> child_frame_id aus /odom.
-    Dadurch werden Odometrie und SLAM-Korrektur zusammen verwendet.
+class RosLocalization(Node):
+    """
+    ROS2-Lokalisierung:
+    - /odom: Geschwindigkeit
+    - /map: Karten-Frame
+    - TF2: map -> base_link
     """
 
     def __init__(self, odom_topic='/odom', map_topic='/map',
                  base_frame=''):
-        import rospy
-        import tf
-        from nav_msgs.msg import Odometry, OccupancyGrid
 
-        self.rospy = rospy
-        self.tf = tf
+        if not rclpy.ok():
+            rclpy.init()
+
+        super().__init__('mpc_robot_run')
+
         self.odom_msg = None
         self.map_msg = None
         self.base_frame_override = base_frame.strip()
 
-        if not rospy.core.is_initialized():
-            rospy.init_node('mpc_robot_run', anonymous=True,
-                            disable_signals=True)
+        # TF2
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(
+            self.tf_buffer, self
+        )
 
-        self.listener = tf.TransformListener()
-        self.odom_sub = rospy.Subscriber(
-            odom_topic, Odometry, self._odom_callback, queue_size=10)
-        self.map_sub = rospy.Subscriber(
-            map_topic, OccupancyGrid, self._map_callback, queue_size=1)
+        # Subscriber für Odometrie
+        self.odom_sub = self.create_subscription(
+            Odometry,
+            odom_topic,
+            self._odom_callback,
+            10
+        )
+
+        # Subscriber für Karte
+        map_qos = QoSProfile(
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL
+        )
+
+        self.map_sub = self.create_subscription(
+            OccupancyGrid,
+            map_topic,
+            self._map_callback,
+            map_qos
+        )
 
         self.odom_topic = odom_topic
         self.map_topic = map_topic
-        self._last_odom_stamp = None
         self._start_pose_map = None
 
     def _odom_callback(self, msg):
         self.odom_msg = msg
-        self._last_odom_stamp = msg.header.stamp
 
     def _map_callback(self, msg):
         self.map_msg = msg
@@ -249,85 +321,124 @@ class RosLocalization:
     def base_frame(self):
         if self.base_frame_override:
             return self.base_frame_override
+
         if self.odom_msg is not None and self.odom_msg.child_frame_id:
             return self.odom_msg.child_frame_id
+
         return 'base_link'
 
     def _lookup_map_pose(self):
-        if self.odom_msg is None:
-            raise RuntimeError(f'Noch keine Nachricht auf {self.odom_topic}.')
-        if self.map_msg is None:
-            raise RuntimeError(f'Noch keine Nachricht auf {self.map_topic}.')
 
-        trans, quat = self.listener.lookupTransform(
-            self.map_frame, self.base_frame, self.rospy.Time(0))
-        roll, pitch, yaw = self.tf.transformations.euler_from_quaternion(quat)
-        return np.array([trans[0],#Position X
-                          trans[1],#Position Y
-                         sim.wrap_angle(yaw)], dtype=float)# die Orientirrung (Yaw) im Karten-Frame 
+        if self.odom_msg is None:
+            raise RuntimeError(
+                f'Noch keine Nachricht auf {self.odom_topic}.'
+            )
+
+        if self.map_msg is None:
+            raise RuntimeError(
+                f'Noch keine Nachricht auf {self.map_topic}.'
+            )
+
+        transform = self.tf_buffer.lookup_transform(
+            self.map_frame,
+            self.base_frame,
+            Time()
+        )
+
+        trans = transform.transform.translation
+        quat = transform.transform.rotation
+
+        # Quaternion -> Yaw
+        yaw = np.arctan2(
+            2.0 * (quat.w * quat.z + quat.x * quat.y),
+            1.0 - 2.0 * (quat.y**2 + quat.z**2)
+        )
+
+        return np.array([
+            trans.x,
+            trans.y,
+            sim.wrap_angle(yaw)
+        ], dtype=float)
 
     def wait_until_ready(self, timeout=30.0):
-        """Wartet auf /odom, /map und die TF-Transformation map -> base."""
-        print(f'Warte auf {self.odom_topic}, {self.map_topic} und '
-              f'TF {self.map_frame} -> {self.base_frame} ...')
+
+        print(
+            f'Warte auf {self.odom_topic}, {self.map_topic} '
+            f'und TF {self.map_frame} -> {self.base_frame} ...'
+        )
+
         start = time.monotonic()
         last_error = None
 
-        while time.monotonic() - start < timeout and not self.rospy.is_shutdown():
+        while time.monotonic() - start < timeout and rclpy.ok():
+
+            rclpy.spin_once(self, timeout_sec=0.1)
+
             if self.odom_msg is not None and self.map_msg is not None:
                 try:
                     pose = self._lookup_map_pose()
                     self._start_pose_map = pose.copy()
-                    print(f'ROS-Lokalisierung bereit: Frame={self.map_frame}, '
-                          f'Start=({pose[0]:.2f}, {pose[1]:.2f}, '
-                          f'{np.degrees(pose[2]):.1f}°)')
+
+                    print(
+                        f'ROS2-Lokalisierung bereit: '
+                        f'Frame={self.map_frame}, '
+                        f'Start=({pose[0]:.2f}, {pose[1]:.2f}, '
+                        f'{np.degrees(pose[2]):.1f}°)'
+                    )
                     return
-                except Exception as exc:
+
+                except TransformException as exc:
                     last_error = exc
-            self.rospy.sleep(0.1)
 
         raise RuntimeError(
-            f'ROS-Lokalisierung nicht bereit nach {timeout:.0f} s. '
-            f'Letzter TF-/Topic-Fehler: {last_error!r}')
+            f'ROS2-Lokalisierung nicht bereit nach {timeout:.0f} s. '
+            f'Letzter TF-/Topic-Fehler: {last_error!r}'
+        )
 
     def get_state(self):
-        """
-        Rückgabe:pose = [x, y, theta] im Karten-Frame
-          v_meas, w_meas aus /odom
-        """
-        if self.odom_msg is None or self.map_msg is None:
-            raise RuntimeError('Odometrie- oder Karten-Nachricht fehlt.')
 
-        # Veraltete Odometrie ist gefährlich: nicht mit alten Daten weiterfahren.
-        stamp = self.odom_msg.header.stamp
-        if stamp.to_sec() > 0.0:
-            age = (self.rospy.Time.now() - stamp).to_sec()
+        if self.odom_msg is None or self.map_msg is None:
+            raise RuntimeError(
+                'Odometrie- oder Karten-Nachricht fehlt.'
+            )
+
+        stamp = Time.from_msg(self.odom_msg.header.stamp)
+
+        if stamp.nanoseconds > 0:
+            age = (self.get_clock().now() - stamp).nanoseconds / 1e9
+
             if age > 1.0:
                 raise RuntimeError(
-                    f'{self.odom_topic} ist veraltet ({age:.2f} s alt).')
+                    f'{self.odom_topic} ist veraltet ({age:.2f} s alt).'
+                )
 
         pose = self._lookup_map_pose()
+
         twist = self.odom_msg.twist.twist
         v_meas = float(twist.linear.x)
         w_meas = float(twist.angular.z)
+
         return pose, v_meas, w_meas
 
     def transform_path_to_map(self, path_local):
-        """
-        Transformiert einen lokalen Sollpfad (Start bei 0,0, Richtung +x)
-        in den globalen Karten-Frame, passend zur Startpose des Roboters.
-        """
+
         if self._start_pose_map is None:
-            raise RuntimeError('Startpose wurde noch nicht initialisiert.')
+            raise RuntimeError(
+                'Startpose wurde noch nicht initialisiert.'
+            )
 
         path_local = np.asarray(path_local, dtype=float)
+
         x0, y0, theta0 = self._start_pose_map
+
         c, s = np.cos(theta0), np.sin(theta0)
         rot = np.array([[c, -s], [s, c]])
+
         path_map = path_local.copy()
         path_map[:, :2] = path_local[:, :2] @ rot.T
         path_map[:, 0] += x0
         path_map[:, 1] += y0
+
         return path_map
 
 
@@ -346,7 +457,7 @@ def align_path(path):
 
 def build_path(args):
     if args.path == 'straight':
-        return sim.resample(np.array([[0.0, 0.0], [args.length, 0.0]]), 0.05) #
+        return sim.resample(np.array([[0.0, 0.0], [args.length, 0.0]]), 0.05) 
     if args.path == 'curve':
         # Ausweichbogen: 4 m lang, geht 1 m nach links und kommt zurück
         x = np.linspace(0.0, 4.0, 240)
@@ -425,7 +536,7 @@ def main():
     p.add_argument('--check', action='store_true',
                    help='Vorzeichen-Test (fährt kurz, mit --go oder im Trockentest)')
     p.add_argument('--viz', action='store_true',
-                   help='RViz-Visualisierung (ROS1, roscore muss laufen)')
+                   help='RViz-Visualisierung (ROS2)')
     p.add_argument('--frame', default='',
                    help='RViz Fixed Frame (Standard: automatisch /map bei ROS)')
     p.add_argument('--odom-topic', default='/odom',
@@ -474,7 +585,13 @@ def main():
         except Exception as exc:
             stop_robot(robot)
             sys.exit(f'ABBRUCH: ROS-Lokalisierung nicht verfügbar: {exc!r}')
+        # ROS2-Node für die Visualisierung
+    ros_node = localization
 
+    if args.viz and ros_node is None:
+        if not rclpy.ok():
+            rclpy.init()
+        ros_node = Node('mpc_robot_run_viz')
     print('=' * 60)
     for k, v in robot.info().items():
         print(f'{k}: {v}')
@@ -515,7 +632,7 @@ def main():
         try:
             viz_frame = (args.frame or localization.map_frame
                          if localization is not None else (args.frame or 'odom'))
-            viz = RvizViz(path, frame=viz_frame)
+            viz = RvizViz(path, node=ros_node, frame=viz_frame)
             print(f'RViz-Visualisierung aktiv (Fixed Frame = {viz_frame}).')
         except Exception as exc:
             print(f'WARNUNG: RViz-Visualisierung nicht möglich ({exc!r}).\n'
@@ -552,6 +669,9 @@ def main():
     tick = 0
     try:
         while True:
+            # ROS2-Nachrichten verarbeiten
+            if ros_node is not None:
+                rclpy.spin_once(ros_node, timeout_sec=0.0)
             now = time.monotonic()
             if real:                       # echter Roboter: echte Uhr
                 dt = now - last
