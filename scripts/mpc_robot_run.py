@@ -346,8 +346,7 @@ def align_path(path):
 
 def build_path(args):
     if args.path == 'straight':
-        return sim.resample(np.array([[0.0, 0.0], [args.l
-                                                   ength, 0.0]]), 0.05)
+        return sim.resample(np.array([[0.0, 0.0], [args.length, 0.0]]), 0.05)
     if args.path == 'curve':
         # Ausweichbogen: 4 m lang, geht 1 m nach links und kommt zurück
         x = np.linspace(0.0, 4.0, 240)
