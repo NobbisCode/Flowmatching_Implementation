@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
 =====================================================================
-mpc_robot_run.py  –  MPC-Regler auf dem ECHTEN Scout Mini ausprobieren
-                     (mit optionaler RViz-Visualisierung, ROS1)
+mpc_robot_run.py  –  MPC-Regler auf dem ECHTEN Scout Mini mit ROS1 /odom und /map
 =====================================================================
 
 LÄUFT AUF: dem Roboter (ccps@scoutmini).
 BRAUCHT:   mpc_simulation.py im selben Ordner, numpy und scipy.
-           Für --viz zusätzlich ROS1 (rospy, tf, roscore läuft).
+           Für echte Fahrt: ROS1 mit /odom (nav_msgs/Odometry), /map
+           (nav_msgs/OccupancyGrid) und TF map -> base_link.
+           Für --viz zusätzlich RViz.
 
 AUFRUFE:
     python3 mpc_robot_run.py                 # TROCKENTEST: Roboter bleibt stehen
@@ -34,12 +35,17 @@ RVIZ (mit --viz):
         (UTM: Netzwerk auf "Bridged" stellen)
 
 WIE FUNKTIONIERT ES?
-    1. Der Roboter meldet seine Geschwindigkeit v und Drehrate w (Radsensoren).
-    2. Daraus wird die Position fortlaufend berechnet (Koppelnavigation).
-       Start = (0, 0), Blickrichtung = x-Achse. Der Pfad beginnt genau dort.
-    3. Der MPC-Regler berechnet alle 0,1 s neue Werte für v und w und schickt
-       sie an den Roboter (Befehl wird alle 20 ms wiederholt).
-    4. Alles wird in logs/*.csv gespeichert.
+    1. /odom liefert Geschwindigkeit v und Drehrate w.
+    2. /map liefert den Karten-Frame; TF map -> base_link liefert die
+       SLAM-korrigierte Roboterpose im Kartenkoordinatensystem.
+    3. Der Sollpfad wird am Startpunkt des Roboters im Karten-Frame ausgerichtet.
+    4. Der MPC berechnet alle 0,1 s neue Werte für v und w und sendet sie
+       an den Roboter (Befehl wird alle 20 ms wiederholt).
+    5. Alles wird in logs/*.csv gespeichert.
+
+    HINWEIS: /map wird hier als Karten-/Frame-Quelle verwendet, nicht als
+    Hindernisplaner. Die Hindernisvermeidung muss bereits bei der gelieferten
+    Trajektorie berücksichtigt sein.
 
 SICHERHEIT (eingebaut):
     - Ohne --go bewegt sich der Roboter NICHT (Trockentest in der Simulation).
@@ -82,8 +88,10 @@ class RvizViz:
         self.Path, self.PoseStamped = Path, PoseStamped
         self.frame = frame
 
-        # disable_signals=True: Strg+C bleibt ein normaler KeyboardInterrupt
-        rospy.init_node('mpc_viz', anonymous=True, disable_signals=True)
+        # ROS-Knoten nur initialisieren, falls noch keiner läuft.
+        # Bei echter Fahrt initialisiert RosLocalization den Knoten zuerst.
+        if not rospy.core.is_initialized():
+            rospy.init_node('mpc_robot_run', anonymous=True, disable_signals=True)
         self.path_pub = rospy.Publisher('/mpc/path', Path, queue_size=1, latch=True)
         self.trail_pub = rospy.Publisher('/mpc/trail', Path, queue_size=1)
         self.pred_pub = rospy.Publisher('/mpc/pred', Path, queue_size=1)
@@ -113,10 +121,7 @@ class RvizViz:
 
     def publish_tf(self, pose):
         """Jeden Tick (50 Hz): Transform odom -> base_link."""
-        self.br.sendTransform((pose[0], pose[1], 0.0),
-                              self.tf.transformations.quaternion_from_euler(
-                                  0, 0, pose[2]),
-                              self.rospy.Time.now(), 'base_link', self.frame)
+        self.br.sendTransform((pose[0], pose[1], 0.0),self.tf.transformations.quaternion_from_euler(0, 0, pose[2]),self.rospy.Time.now(), 'base_link', self.frame)
 
     def publish_state(self, pose, pred=None):
         """Bei jeder MPC-Rechnung (10 Hz): Pose, Trail, Vorhersage."""
@@ -186,6 +191,144 @@ class DryRobot:
 
     def send(self, v, w):
         self.sim.step(v, w)
+
+
+# ---------------------------------------------------------------------
+# ROS-Lokalisierung: /odom + /map + TF
+# ---------------------------------------------------------------------
+class RosLocalization:
+    """
+    Liest die Geschwindigkeit aus /odom und die SLAM-korrigierte Pose aus TF.
+
+    /map ist ein nav_msgs/OccupancyGrid und liefert den Karten-Frame.
+    Die globale Pose entsteht über TF: map_frame -> child_frame_id aus /odom.
+    Dadurch werden Odometrie und SLAM-Korrektur zusammen verwendet.
+    """
+
+    def __init__(self, odom_topic='/odom', map_topic='/map',
+                 base_frame=''):
+        import rospy
+        import tf
+        from nav_msgs.msg import Odometry, OccupancyGrid
+
+        self.rospy = rospy
+        self.tf = tf
+        self.odom_msg = None
+        self.map_msg = None
+        self.base_frame_override = base_frame.strip()
+
+        if not rospy.core.is_initialized():
+            rospy.init_node('mpc_robot_run', anonymous=True,
+                            disable_signals=True)
+
+        self.listener = tf.TransformListener()
+        self.odom_sub = rospy.Subscriber(
+            odom_topic, Odometry, self._odom_callback, queue_size=10)
+        self.map_sub = rospy.Subscriber(
+            map_topic, OccupancyGrid, self._map_callback, queue_size=1)
+
+        self.odom_topic = odom_topic
+        self.map_topic = map_topic
+        self._last_odom_stamp = None
+        self._start_pose_map = None
+
+    def _odom_callback(self, msg):
+        self.odom_msg = msg
+        self._last_odom_stamp = msg.header.stamp
+
+    def _map_callback(self, msg):
+        self.map_msg = msg
+
+    @property
+    def map_frame(self):
+        if self.map_msg is None or not self.map_msg.header.frame_id:
+            return 'map'
+        return self.map_msg.header.frame_id
+
+    @property
+    def base_frame(self):
+        if self.base_frame_override:
+            return self.base_frame_override
+        if self.odom_msg is not None and self.odom_msg.child_frame_id:
+            return self.odom_msg.child_frame_id
+        return 'base_link'
+
+    def _lookup_map_pose(self):
+        if self.odom_msg is None:
+            raise RuntimeError(f'Noch keine Nachricht auf {self.odom_topic}.')
+        if self.map_msg is None:
+            raise RuntimeError(f'Noch keine Nachricht auf {self.map_topic}.')
+
+        trans, quat = self.listener.lookupTransform(
+            self.map_frame, self.base_frame, self.rospy.Time(0))
+        roll, pitch, yaw = self.tf.transformations.euler_from_quaternion(quat)
+        return np.array([trans[0],#Position X
+                          trans[1],#Position Y
+                         sim.wrap_angle(yaw)], dtype=float)# die Orientirrung (Yaw) im Karten-Frame 
+
+    def wait_until_ready(self, timeout=30.0):
+        """Wartet auf /odom, /map und die TF-Transformation map -> base."""
+        print(f'Warte auf {self.odom_topic}, {self.map_topic} und '
+              f'TF {self.map_frame} -> {self.base_frame} ...')
+        start = time.monotonic()
+        last_error = None
+
+        while time.monotonic() - start < timeout and not self.rospy.is_shutdown():
+            if self.odom_msg is not None and self.map_msg is not None:
+                try:
+                    pose = self._lookup_map_pose()
+                    self._start_pose_map = pose.copy()
+                    print(f'ROS-Lokalisierung bereit: Frame={self.map_frame}, '
+                          f'Start=({pose[0]:.2f}, {pose[1]:.2f}, '
+                          f'{np.degrees(pose[2]):.1f}°)')
+                    return
+                except Exception as exc:
+                    last_error = exc
+            self.rospy.sleep(0.1)
+
+        raise RuntimeError(
+            f'ROS-Lokalisierung nicht bereit nach {timeout:.0f} s. '
+            f'Letzter TF-/Topic-Fehler: {last_error!r}')
+
+    def get_state(self):
+        """
+        Rückgabe:pose = [x, y, theta] im Karten-Frame
+          v_meas, w_meas aus /odom
+        """
+        if self.odom_msg is None or self.map_msg is None:
+            raise RuntimeError('Odometrie- oder Karten-Nachricht fehlt.')
+
+        # Veraltete Odometrie ist gefährlich: nicht mit alten Daten weiterfahren.
+        stamp = self.odom_msg.header.stamp
+        if stamp.to_sec() > 0.0:
+            age = (self.rospy.Time.now() - stamp).to_sec()
+            if age > 1.0:
+                raise RuntimeError(
+                    f'{self.odom_topic} ist veraltet ({age:.2f} s alt).')
+
+        pose = self._lookup_map_pose()
+        twist = self.odom_msg.twist.twist
+        v_meas = float(twist.linear.x)
+        w_meas = float(twist.angular.z)
+        return pose, v_meas, w_meas
+
+    def transform_path_to_map(self, path_local):
+        """
+        Transformiert einen lokalen Sollpfad (Start bei 0,0, Richtung +x)
+        in den globalen Karten-Frame, passend zur Startpose des Roboters.
+        """
+        if self._start_pose_map is None:
+            raise RuntimeError('Startpose wurde noch nicht initialisiert.')
+
+        path_local = np.asarray(path_local, dtype=float)
+        x0, y0, theta0 = self._start_pose_map
+        c, s = np.cos(theta0), np.sin(theta0)
+        rot = np.array([[c, -s], [s, c]])
+        path_map = path_local.copy()
+        path_map[:, :2] = path_local[:, :2] @ rot.T
+        path_map[:, 0] += x0
+        path_map[:, 1] += y0
+        return path_map
 
 
 # ---------------------------------------------------------------------
@@ -283,8 +426,14 @@ def main():
                    help='Vorzeichen-Test (fährt kurz, mit --go oder im Trockentest)')
     p.add_argument('--viz', action='store_true',
                    help='RViz-Visualisierung (ROS1, roscore muss laufen)')
-    p.add_argument('--frame', default='odom',
-                   help='RViz Fixed Frame (Standard: odom)')
+    p.add_argument('--frame', default='',
+                   help='RViz Fixed Frame (Standard: automatisch /map bei ROS)')
+    p.add_argument('--odom-topic', default='/odom',
+                   help='ROS-Odometrie-Topic')
+    p.add_argument('--map-topic', default='/map',
+                   help='ROS-Karten-Topic')
+    p.add_argument('--base-frame', default='',
+                   help='Optionaler TF-Roboterframe; Standard: child_frame_id aus /odom')
     p.add_argument('--path', default='straight',
                    help='straight (Standard), curve, random, sine, hairpin, ...')
     p.add_argument('--length', type=float, default=3.0,
@@ -311,6 +460,21 @@ def main():
 
     real = args.go
     robot = RealRobot() if real else DryRobot()
+
+    # Bei echter Fahrt ausschließlich ROS-Lokalisierung verwenden.
+    # Der Trockentest bleibt unabhängig von ROS und nutzt die Simulation.
+    localization = None
+    if real:
+        try:
+            localization = RosLocalization(
+                odom_topic=args.odom_topic,
+                map_topic=args.map_topic,
+                base_frame=args.base_frame)
+            localization.wait_until_ready(timeout=30.0)
+        except Exception as exc:
+            stop_robot(robot)
+            sys.exit(f'ABBRUCH: ROS-Lokalisierung nicht verfügbar: {exc!r}')
+
     print('=' * 60)
     for k, v in robot.info().items():
         print(f'{k}: {v}')
@@ -321,7 +485,11 @@ def main():
         return
 
     # --- Pfad und Regler ---
-    path = build_path(args)
+    path = build_path(args)              # zunächst lokaler Pfad ab (0,0)
+    if localization is not None:
+        path = localization.transform_path_to_map(path)
+        print(f'Sollpfad wurde in Karten-Frame "{localization.map_frame}" '
+              f'transformiert.')
     cfg = sim.MPCConfig(max_v=args.vmax, max_w=args.wmax, latency=args.latency)
     # vorsichtige Werte für den ersten Test auf echter Hardware:
     cfg.max_acc = cfg.max_dec = 0.3        # sanft beschleunigen/bremsen [m/s²]
@@ -345,8 +513,10 @@ def main():
     viz = None
     if args.viz:
         try:
-            viz = RvizViz(path, frame=args.frame)
-            print(f'RViz-Visualisierung aktiv (Fixed Frame = {args.frame}).')
+            viz_frame = (args.frame or localization.map_frame
+                         if localization is not None else (args.frame or 'odom'))
+            viz = RvizViz(path, frame=viz_frame)
+            print(f'RViz-Visualisierung aktiv (Fixed Frame = {viz_frame}).')
         except Exception as exc:
             print(f'WARNUNG: RViz-Visualisierung nicht möglich ({exc!r}).\n'
                   f'         Läuft roscore? Ist ROS1 installiert? Weiter ohne RViz.')
@@ -391,15 +561,21 @@ def main():
                 t = tick * TICK
             last = now
 
-            # 1. Roboter messen, Position fortschreiben (Mittelpunktverfahren)
-            v_meas, w_meas = robot.read()
-            th_mid = pose[2] + 0.5 * w_meas * dt
-            pose[0] += v_meas * np.cos(th_mid) * dt
-            pose[1] += v_meas * np.sin(th_mid) * dt
-            pose[2] = sim.wrap_angle(pose[2] + w_meas * dt)
+            # 1. Pose und Geschwindigkeit lesen.
+            # Echtbetrieb: Pose aus SLAM-TF (map -> base), v/w aus /odom.
+            # Trockentest: Position wie bisher aus Simulationsgeschwindigkeiten.
+            if localization is not None:
+                pose, v_meas, w_meas = localization.get_state()
+            else:
+                v_meas, w_meas = robot.read()
+                th_mid = pose[2] + 0.5 * w_meas * dt
+                pose[0] += v_meas * np.cos(th_mid) * dt
+                pose[1] += v_meas * np.sin(th_mid) * dt
+                pose[2] = sim.wrap_angle(pose[2] + w_meas * dt)
 
-            # 1b. RViz: TF jeden Tick
-            if viz is not None:
+            # Im ROS-Lokalisierungsbetrieb existiert map -> base_link bereits.
+            # Deshalb keinen konkurrierenden TF-Transform publizieren.
+            if viz is not None and localization is None:
                 try:
                     viz.publish_tf(pose)
                 except Exception:
@@ -468,7 +644,8 @@ def main():
         print(f'Querabweichung laut Schätzung: Ø {e.mean():.1f} cm, max {e.max():.1f} cm')
         print(f'Rechenzeit MPC: Ø {np.mean(solves):.1f} ms, max {np.max(solves):.1f} ms '
               f'(Limit 100 ms)')
-    print(f'Geschätzte Endposition: x={pose[0]:+.2f} m, y={pose[1]:+.2f} m, '
+    label_pose = 'ROS-Endpose' if localization is not None else 'Geschätzte Endposition'
+    print(f'{label_pose}: x={pose[0]:+.2f} m, y={pose[1]:+.2f} m, '
           f'Winkel={np.degrees(pose[2]):+.0f} Grad')
     print(f'Soll-Endpunkt:          x={path[-1, 0]:+.2f} m, y={path[-1, 1]:+.2f} m')
     if not real:
