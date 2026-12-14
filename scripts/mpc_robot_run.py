@@ -613,7 +613,6 @@ def main():
     cfg.max_lat_acc = 0.3                  # kleine Querbeschleunigung [m/s²]
     cfg.acc_limit_v = 0.5                  # Befehlsänderung max. 0,5 m/s²
     cfg.acc_limit_w = 1.5                  # und 1,5 rad/s²
-    cfg.min_speed = min(cfg.min_speed, 0.5 * args.vmax)
     ctrl = sim.MPCController(cfg)
     ctrl.set_path(path)
     length = ctrl.s[-1]
