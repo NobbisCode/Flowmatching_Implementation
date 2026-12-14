@@ -7,6 +7,7 @@ aufgerufen.
 
     python3 collector/fm_collect.py --goal 1.5 0.3
     python3 collector/fm_collect.py --goal 2.0 0.0 --out logs/paket.npz
+    python3 collector/fm_collect.py --goal 2.0 0.0 --watch   # Dauer-Modus, speichert nichts
 
 Das Ziel ist im Fahrzeugframe: x nach vorne, y nach links, in Metern.
 
@@ -143,6 +144,9 @@ class Collector(Node):
     def __init__(self):
         super().__init__("fm_collect")
         self.scan = None
+        self.scan_new = False    # Scan noch nicht verpackt (Dauer-Modus)
+        self.n_scan = 0          # empfangene Nachrichten (Dauer-Modus zählt pro Sekunde)
+        self.n_odom = 0
         self.odoms = []          # (stamp, msg), die letzten ~2 s
         self.create_subscription(LaserScan, "/scan", self.on_scan, qos_profile_sensor_data)
         # best effort: passt zu jedem Publisher (auch "reliable") und ist über WLAN robuster
@@ -150,17 +154,77 @@ class Collector(Node):
 
     def on_scan(self, msg):
         self.scan = msg
+        self.scan_new = True
+        self.n_scan += 1
 
     def on_odom(self, msg):
         st = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         self.odoms.append((st, msg))
         self.odoms = self.odoms[-100:]
+        self.n_odom += 1
+
+    def now(self):
+        return self.get_clock().now().nanoseconds * 1e-9
 
     def odom_at(self, stamp):
         if not self.odoms:
             return None, None
         st, msg = min(self.odoms, key=lambda o: abs(o[0] - stamp))
         return msg, abs(st - stamp)
+
+
+def _ms(values):
+    """'Ø x ms, max y ms' für eine Liste Sekunden, '–' wenn leer."""
+    if not values:
+        return "–"
+    return f"Ø {np.mean(values) * 1000:4.0f} ms, max {np.max(values) * 1000:4.0f} ms"
+
+
+def watch(node, goal, model_cfg, model_dir):
+    """Dauer-Modus: zu jedem neuen Scan ein Paket bauen (nicht speichern), jede Sekunde Kennzahlen ausgeben."""
+    print("Dauer-Modus: baut zu jedem neuen Scan ein Paket, speichert nichts. Beenden mit Ctrl+C.\n"
+          "  Pakete/s     gebaute Pakete (verworfen = kein /odom innerhalb 100 ms um den Scan)\n"
+          "  /scan /odom  empfangene Nachrichten pro Sekunde\n"
+          "  Scan↔Odom    Zeitabstand der Stempel von Scan und zugeordneter Odometrie\n"
+          "  Scan-Alter   wie alt der Scan (Stempel) beim Packen ist\n")
+    t0 = t_win = time.time()
+    win = {"pkg": 0, "drop": 0, "dt": [], "age": []}
+    total = {"pkg": 0, "drop": 0, "dt": [], "age": [], "scan": 0, "odom": 0}
+    try:
+        while True:
+            rclpy.spin_once(node, timeout_sec=0.02)
+            if node.scan_new:
+                node.scan_new = False
+                st = node.scan.header.stamp.sec + node.scan.header.stamp.nanosec * 1e-9
+                odom, dt = node.odom_at(st)
+                if dt is None or dt >= 0.1:
+                    win["drop"] += 1
+                else:
+                    build_package(node.scan, odom, dt, goal, model_cfg, model_dir)
+                    win["pkg"] += 1
+                    win["dt"].append(dt)
+                    win["age"].append(node.now() - st)
+            now = time.time()
+            if now - t_win >= 1.0:
+                span = now - t_win
+                print(f"{now - t0:5.0f} s | Pakete {win['pkg'] / span:4.1f}/s (verworfen {win['drop']}) | "
+                      f"/scan {node.n_scan / span:4.1f}/s  /odom {node.n_odom / span:5.1f}/s | "
+                      f"Scan↔Odom {_ms(win['dt'])} | Scan-Alter {_ms(win['age'])}", flush=True)
+                for k in ("pkg", "drop", "dt", "age"):
+                    total[k] += win[k]
+                total["scan"] += node.n_scan
+                total["odom"] += node.n_odom
+                win = {"pkg": 0, "drop": 0, "dt": [], "age": []}
+                node.n_scan = node.n_odom = 0
+                t_win = now
+    except KeyboardInterrupt:
+        pass
+    span = t_win - t0
+    if span > 0:
+        print(f"\nGesamt über {span:.0f} s: Pakete {total['pkg'] / span:.1f}/s (verworfen {total['drop']}), "
+              f"/scan {total['scan'] / span:.1f}/s, /odom {total['odom'] / span:.1f}/s\n"
+              f"  Scan↔Odom   {_ms(total['dt'])}\n"
+              f"  Scan-Alter  {_ms(total['age'])}")
 
 
 def main():
@@ -170,6 +234,8 @@ def main():
     p.add_argument("--model", default=DEFAULT_MODEL, help="Modellordner (für die Normierung)")
     p.add_argument("--out", default=None, help="Zieldatei .npz (Standard: logs/fm_paket_<Zeit>.npz)")
     p.add_argument("--timeout", type=float, default=10.0, help="s, so lange auf /scan und /odom warten")
+    p.add_argument("--watch", action="store_true",
+                   help="Dauer-Modus: laufend Pakete bauen, Rate und Verzögerungen ausgeben, nichts speichern")
     args = p.parse_args()
 
     with open(os.path.join(args.model, "config.json"), encoding="utf-8") as f:
@@ -180,6 +246,14 @@ def main():
 
     rclpy.init()
     node = Collector()
+    if args.watch:
+        try:
+            watch(node, args.goal, model_cfg, args.model)
+        finally:
+            node.destroy_node()
+            if rclpy.ok():
+                rclpy.shutdown()
+        return
     t_end = time.time() + args.timeout
     pkg = None
     try:
