@@ -15,6 +15,7 @@ Wie Roboter, Sensoren, ROS und PC zusammenspielen, steht in [SYSTEM.md](SYSTEM.m
 | `scripts/mpc_robot_run.py` | MPC-Regler aus `mpc_simulation.py` auf dem echten Roboter, direkt über CAN (pyagxrobots, ohne ROS) |
 | `scripts/mpc_ros_run.py` | MPC-Regler aus `mpc_simulation.py` über ROS (`/odom` rein, `/cmd_vel` raus) |
 | `scripts/mpc_run.py` | Eigenständiger MPC-ROS-Node mit eigenem Regler (`/odom`, `/cmd_vel`) |
+| `collector/fm_collect.py` | Sammelt `/scan`, `/odom` und ein Ziel und bereitet sie als Eingang fürs Flow-Matching-Netz auf (`.npz` in `logs/`) |
 | `telemetry/` | Live-Ansicht auf dem PC: RViz-Konfiguration (Karte, Lidar, Roboter), Geschwindigkeitsplot (`speed_plot.py`) und Startskript |
 | `logs/` | CSV-Logs von Testfahrten (MPC-Trockentest, Pure-Pursuit-Lauf) |
 | `data/` | Aufgezeichnete rosbags (MCAP), beschrieben in `data/README.md` |
