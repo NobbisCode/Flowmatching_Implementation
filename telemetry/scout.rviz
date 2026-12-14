@@ -108,6 +108,31 @@ Visualization Manager:
       Marker Scale: 0.5
       Update Interval: 0
       Value: false
+    - Class: rviz_default_plugins/MarkerArray
+      Name: FM-Pfade
+      Enabled: true
+      Namespaces:
+        fm_paths: true
+        fm_goal_base: true
+      Topic:
+        Value: /fm_paths
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: FM-Ziel
+      Enabled: true
+      Namespaces:
+        fm_goal: true
+      Topic:
+        Value: /fm_goal_markers
+        Depth: 5
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Value: true
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
@@ -121,6 +146,10 @@ Visualization Manager:
     - Class: rviz_default_plugins/Select
     - Class: rviz_default_plugins/Measure
       Line color: 128; 128; 0
+    - Class: rviz_default_plugins/PublishPoint
+      Single click: true
+      Topic:
+        Value: /clicked_point
   Transformation:
     Current:
       Class: rviz_default_plugins/TF

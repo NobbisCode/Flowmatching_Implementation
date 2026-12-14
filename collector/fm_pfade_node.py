@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Demo-Kette: Collector-Paket -> Flow-Matching-Netz -> Pfade in RViz. Steuert den Roboter NICHT (kein /cmd_vel).
+
+Zu jedem neuen Scan:
+  1. Paket vom Collector (collector/fm_collect.py): lidar [720], cond [4], Ziel von /fm_goal schon im
+     Fahrzeugframe base_link
+  2. K Pfade ziehen (Standard: FMModell/dummy_untrained, untrainiert -> Pfade sind Unsinn)
+  3. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Frame base_link, Zeitstempel des Scans)
+
+    source /opt/ros/lyrical/setup.bash
+    ~/fm_ws/venv/bin/python collector/fm_pfade_node.py [--k 10] [--model FMModell/<ordner>] [--goal X Y]
+
+Ohne Ziel auf /fm_goal (und ohne --goal) wartet der Node und zieht keine Pfade.
+"""
+
+import argparse
+import os
+import time
+
+import numpy as np
+import rclpy
+from builtin_interfaces.msg import Duration
+from geometry_msgs.msg import Point
+from visualization_msgs.msg import Marker, MarkerArray
+
+from fm_collect import REPO, VEHICLE_FRAME, Collector
+from fm_netz_test import load_model_module
+
+
+class PfadeNode(Collector):
+    def __init__(self, mod, model, cfg, model_dir, k, fixed_goal=None):
+        super().__init__("fm_pfade", fixed_goal)
+        self.mod, self.model, self.cfg, self.model_dir, self.k = mod, model, cfg, model_dir, k
+        self.pub = self.create_publisher(MarkerArray, "/fm_paths", 10)
+        self.n_done, self.t_net, self.t_last_log = 0, [], time.time()
+
+    def step(self):
+        """Zum neuesten Scan Pfade ziehen und senden."""
+        pkg, reason = self.package_for_scan(self.cfg, self.model_dir)
+        if pkg is None:
+            self.get_logger().info(f"Kein Paket: {reason}", throttle_duration_sec=5.0)
+            return
+        t0 = time.perf_counter()
+        wege = self.mod.ziehen(self.model, self.cfg, pkg["lidar"], pkg["cond"], k=self.k, seed=self.n_done)
+        self.t_net.append(time.perf_counter() - t0)
+        goal = pkg["goal"]
+        self.publish(wege, goal)
+        self.n_done += 1
+        if time.time() - self.t_last_log >= 5.0:
+            self.get_logger().info(
+                f"{self.n_done} Pakete, Netz Ø {np.mean(self.t_net) * 1000:.1f} ms für {self.k} Pfade, "
+                f"Ziel im Fahrzeugframe ({goal[0]:+.2f}, {goal[1]:+.2f}) m")
+            self.t_net, self.t_last_log = [], time.time()
+
+    def publish(self, wege, goal):
+        arr = MarkerArray()
+        clear = Marker()
+        clear.action = Marker.DELETEALL
+        arr.markers.append(clear)
+        life = Duration(sec=1)          # alte Pfade verschwinden, wenn der Node stoppt
+        for i, w in enumerate(wege):
+            m = Marker()
+            m.header.frame_id = VEHICLE_FRAME
+            m.header.stamp = self.scan.header.stamp
+            m.ns, m.id, m.type, m.action = "fm_paths", i, Marker.LINE_STRIP, Marker.ADD
+            m.pose.orientation.w = 1.0
+            m.scale.x = 0.02
+            m.color.r, m.color.g, m.color.b, m.color.a = 0.2, 0.6, 1.0, 0.8
+            m.lifetime = life
+            m.points = [Point(x=0.0, y=0.0, z=0.05)] + [Point(x=float(x), y=float(y), z=0.05) for x, y in w]
+            arr.markers.append(m)
+        g = Marker()                    # Ziel, wie das Netz es sieht (Fahrzeugframe)
+        g.header.frame_id = VEHICLE_FRAME
+        g.header.stamp = self.scan.header.stamp
+        g.ns, g.id, g.type, g.action = "fm_goal_base", 0, Marker.CYLINDER, Marker.ADD
+        g.pose.position.x, g.pose.position.y, g.pose.position.z = float(goal[0]), float(goal[1]), 0.02
+        g.pose.orientation.w = 1.0
+        g.scale.x = g.scale.y = 0.3
+        g.scale.z = 0.02
+        g.color.r, g.color.g, g.color.b, g.color.a = 0.2, 0.6, 1.0, 0.4
+        g.lifetime = life
+        arr.markers.append(g)
+        self.pub.publish(arr)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--model", default=os.path.join(REPO, "FMModell", "dummy_untrained"), help="Modellordner")
+    p.add_argument("--k", type=int, default=10, help="Pfade pro Scan")
+    p.add_argument("--goal", type=float, nargs=2, default=None, metavar=("X", "Y"),
+                   help="festes Ziel in m im Fahrzeugframe. Ohne: Ziel von /fm_goal")
+    args = p.parse_args()
+
+    mod = load_model_module(args.model)
+    model, cfg = mod.load_model(args.model)
+    rclpy.init()
+    node = PfadeNode(mod, model, cfg, args.model, args.k, args.goal)
+    node.get_logger().info(f"Modell {args.model}, K = {args.k}. Sendet Pfade auf /fm_paths, kein /cmd_vel.")
+    try:
+        while rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.05)
+            if node.scan_new:
+                node.step()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == "__main__":
+    main()
