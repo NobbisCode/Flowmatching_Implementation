@@ -19,7 +19,7 @@ Wie Roboter, Sensoren, ROS und PC zusammenspielen, steht in [SYSTEM.md](SYSTEM.m
 | `collector/fm_pfade_node.py` | Demo: Collector-Paket → Netz → 10 Pfade als Linien auf `/fm_paths` (RViz-Anzeige „FM-Pfade“). Sendet kein `/cmd_vel` |
 | `collector/fm_netz_test.py` | Gibt Collector-Pakete live ans Netz, zieht K Wege und misst die Rechenzeit (im venv `~/fm_ws/venv` starten) |
 | `FMModell/` | Trainiertes Modell `08_mix_v2_512x4` (nur Gewichte) und das untrainierte Platzhalter-Netz `dummy_untrained` |
-| `telemetry/` | Live-Ansicht auf dem PC: RViz-Konfiguration (Karte, Lidar, Roboter), Geschwindigkeitsplot (`speed_plot.py`) und Startskript |
+| `telemetry/` | Live-Ansicht auf dem PC: RViz-Konfiguration, Ziel-Dashboard (`fm_dashboard.py`), Geschwindigkeitsplot (`speed_plot.py`) und Startskript |
 | `logs/` | CSV-Logs von Testfahrten (MPC-Trockentest, Pure-Pursuit-Lauf) |
 | `data/` | Aufgezeichnete rosbags (MCAP), beschrieben in `data/README.md` |
 
@@ -44,37 +44,44 @@ python3 scripts/scout_control.py                # Tastatursteuerung
 python3 scripts/pure_pursuit.py --test circle   # Testpfad abfahren
 ```
 
-## Telemetrie (RViz + Geschwindigkeitsplot)
+## Telemetrie (RViz)
 
 Auf dem PC (WSL), während `scoutlaunch` auf dem Roboter läuft:
 
 ```bash
-telemetry/open_rviz.sh            # RViz (Karte, Lidar, Roboter, Fahrspur) + Geschwindigkeitsplot
-telemetry/open_rviz.sh --no-plot  # nur RViz
+telemetry/open_rviz.sh            # RViz (Karte, Lidar rot, Roboter, Fahrspur, FM-Pfade) + Ziel-Dashboard
+telemetry/open_rviz.sh --plot     # zusätzlich der Geschwindigkeitsplot (eigenes Fenster)
 ```
 
-Der Geschwindigkeitsplot zeigt v und ω zweimal: oben die letzten 10 s, unten den
-gesamten Verlauf seit Start. Im Fenster: `r` = Reset (neuer Start, z. B. vor einer neuen
-Fahrt), `s` = Gesamtverlauf als CSV und PNG nach `logs/` speichern. Einzeln starten:
-`python3 telemetry/speed_plot.py [--window 20]`.
+Einziges Fenster ist RViz. Im Hintergrund läuft `telemetry/fm_dashboard.py` (Ziel setzen, siehe unten). Die
+Karte ist blass (Deckkraft 0,3), weil das Flow-Matching-Netz sie nicht nutzt, nur das Lidar.
+
+Der Geschwindigkeitsplot (`--plot`) zeigt v und ω zweimal: oben die letzten 10 s, unten den gesamten Verlauf
+seit Start. Im Fenster: `r` = Reset, `s` = Gesamtverlauf als CSV und PNG nach `logs/` speichern. Einzeln
+starten: `python3 telemetry/speed_plot.py [--window 20]`.
+
+**WSL:** `open_rviz.sh` setzt ein Fast-DDS-Profil (`telemetry/fastdds_no_loopback.xml`), das UDP nur über die
+Netzwerkkarte schickt. Über `127.0.0.1` verliert WSL große UDP-Pakete, dann finden sich RViz und Dashboard nicht.
+Details und Befehle für eigene Terminals: `docs/wsl_loopback_dds_2026-12-14.md`.
 
 ### Ziel fürs Flow-Matching-Netz per Klick setzen
 
-`open_rviz.sh` öffnet zusätzlich das kleine Fenster **FM-Ziel** (`telemetry/goal_picker.py`):
-
 1. In RViz das Werkzeug **Publish Point** wählen (Taste `p`) und auf die Karte klicken. Der Punkt erscheint
-   gelb als „Kandidat“.
-2. Im Fenster FM-Ziel auf **Als Ziel setzen** klicken (oder Enter). Der Punkt wird grün und geht als
-   `geometry_msgs/PointStamped` im Frame `map` auf **`/fm_goal`**.
+   gelb, und neben der Maus öffnet sich ein kleines Popup.
+2. Im Popup **Als Ziel setzen** (Enter) oder **Punkt verwerfen** (Esc). Das Ziel wird hellblau und geht als
+   `geometry_msgs/PointStamped` im Frame `map` auf **`/fm_goal`**. Ein weiterer Klick, solange das Popup offen
+   ist, verschiebt den Kandidaten.
+3. **Ziel löschen:** auf den blauen Punkt klicken (nach `p` ist automatisch wieder „Interact“ aktiv) oder mit
+   `p` direkt auf den Punkt. Ein Klick mit `p` auf den gelben Punkt verwirft den Kandidaten.
 
-Ein neuer Klick ändert nur den Kandidaten, das aktive Ziel bleibt bis zur nächsten Bestätigung. Der Collector
-(`collector/fm_collect.py`) übernimmt `/fm_goal` und rechnet es bei jedem Scan per TF in den Fahrzeugframe um.
+Der Collector (`collector/fm_collect.py`) übernimmt `/fm_goal` und rechnet es bei jedem Scan per TF in den
+Fahrzeugframe um. `collector/fm_pfade_node.py` auf dem Roboter zeichnet daraus die Pfade (`/fm_paths`).
 
-**Sicherheit: Fenster zu = Flow Matching hält an.** Das Fenster sendet das aktive Ziel 5-mal pro Sekunde
-(Herzschlag, best effort). Der Collector verwirft das Ziel, wenn länger als 1 s nichts ankommt (Fenster
-abgestürzt, PC hängt, WLAN weg). Beim normalen Schließen sendet das Fenster zusätzlich „kein Ziel“, dann stoppt
-es sofort. Ohne gültiges Ziel entstehen keine Pakete und keine Pfade, und die Pfade verschwinden aus RViz.
-Details: `docs/sicherheit_ziel_herzschlag_2026-12-14.md`.
+**Sicherheit: RViz zu = Flow Matching hält an.** Das Dashboard sendet das aktive Ziel 5-mal pro Sekunde
+(Herzschlag, best effort). Der Collector verwirft das Ziel, wenn länger als 1 s nichts ankommt (Dashboard
+abgestürzt, PC hängt, WLAN weg). Wird RViz geschlossen, beendet `open_rviz.sh` das Dashboard, das dabei „kein
+Ziel“ sendet; dann stoppt es sofort. Ohne gültiges Ziel entstehen keine Pakete und keine Pfade, und die Pfade
+verschwinden aus RViz. Details: `docs/sicherheit_ziel_herzschlag_2026-12-14.md`.
 
 Voraussetzung: Die ROS-2-Topics des Roboters kommen in WSL an. Dafür muss einmalig die
 WSL-Firewall freigegeben werden, siehe [SYSTEM.md](SYSTEM.md), Abschnitt 5.2.
