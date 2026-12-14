@@ -208,7 +208,7 @@ class RealRobot:
     """Echter Scout Mini über CAN (pyagxrobots, wie in scout_control.py)."""
 
     def __init__(self):
-        import pyagxrobots
+        import pyagxrobots 
         self.base = pyagxrobots.pysdkugv.ScoutMiniBase()
         self.base.EnableCAN()
 
