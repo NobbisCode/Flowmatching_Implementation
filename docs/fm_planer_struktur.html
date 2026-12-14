@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Flow-Matching-Planer: Struktur</title>
+<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  @page { size: A4; margin: 18mm 17mm 18mm 17mm; }
+  :root { --navy: #000323; --sky: #a6ddff; --sky-soft: #e8f6ff; --grey: #5b6072; --line: #cfd6e2; }
+  * { box-sizing: border-box; }
+  body { font-family: "Montserrat", sans-serif; font-size: 9.5pt; line-height: 1.5; color: var(--navy); margin: 0; }
+  h1 { font-size: 22pt; font-weight: 700; margin: 0 0 4pt; line-height: 1.2; }
+  h2 { font-size: 16pt; font-weight: 700; margin: 20pt 0 6pt; padding-bottom: 3pt; border-bottom: 2.5pt solid var(--sky); break-after: avoid; }
+  h3 { font-size: 11pt; font-weight: 700; margin: 12pt 0 3pt; break-after: avoid; }
+  p { margin: 0 0 6pt; }
+  .sub { color: var(--grey); font-size: 10.5pt; margin-bottom: 14pt; }
+  .meta { font-size: 8.5pt; color: var(--grey); }
+  .cover { background: var(--navy); color: #fff; padding: 18pt 20pt; border-radius: 6pt; margin-bottom: 14pt; }
+  .cover h1 { color: #fff; }
+  .cover .sub { color: var(--sky); margin-bottom: 6pt; }
+  .cover .meta { color: #c9d3e6; }
+  code, .mono { font-family: "DejaVu Sans Mono", monospace; font-size: 8.3pt; }
+  code { background: var(--sky-soft); padding: 0 2pt; border-radius: 2pt; }
+  pre { font-family: "DejaVu Sans Mono", monospace; font-size: 8pt; line-height: 1.4; background: #f4f7fb; border-left: 3pt solid var(--sky); padding: 7pt 9pt; margin: 4pt 0 8pt; white-space: pre; break-inside: avoid; }
+  table { width: 100%; border-collapse: collapse; margin: 4pt 0 10pt; font-size: 8.6pt; break-inside: auto; }
+  th { background: var(--navy); color: #fff; text-align: left; font-weight: 600; padding: 4pt 6pt; }
+  td { padding: 4pt 6pt; border-bottom: 0.6pt solid var(--line); vertical-align: top; }
+  tr { break-inside: avoid; }
+  tr:nth-child(even) td { background: #f7fafd; }
+  ul { margin: 0 0 6pt; padding-left: 14pt; }
+  li { margin-bottom: 2pt; }
+  .box { background: var(--sky-soft); border-left: 3pt solid var(--navy); padding: 7pt 10pt; margin: 6pt 0 10pt; break-inside: avoid; }
+  .box b:first-child { display: block; margin-bottom: 2pt; }
+  .fig { margin: 6pt 0 4pt; break-inside: avoid; }
+  .cap { font-size: 8pt; color: var(--grey); margin-bottom: 10pt; }
+  .two { display: flex; gap: 12pt; }
+  .two > div { flex: 1; }
+  .pb { break-before: page; }
+  svg text { font-family: "Montserrat", sans-serif; }
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <h1>Flow-Matching-Planer für den Scout Mini</h1>
+  <div class="sub">Vorschlag für eine modulare Struktur: Vorverarbeitung, Modell, Pure Pursuit, Neuplanen, Anzeige und Freigabe</div>
+  <div class="meta">Stand: 9. Dezember 2026 · Repo <span class="mono">Flowmatching_Implementation</span> · Modell <span class="mono">08_mix_v2_512x4</span></div>
+</div>
+
+<h2>1. Worum es geht</h2>
+<p>Das Flow-Matching-Netz bekommt einen LiDAR-Scan, ein Ziel und die aktuelle Geschwindigkeit. Es zieht daraus mehrere mögliche Wege von bis zu 2&nbsp;m Länge. Damit der Scout Mini damit fahren kann, braucht es eine Kette aus Bausteinen um das Netz herum:</p>
+<ul>
+  <li>einen <b>PreProcessor</b>, der alle Eingänge sammelt und so aufbereitet wie im Training,</li>
+  <li>das <b>Modell</b>, das K Wege zieht, und eine <b>Auswahl</b>, die einen sicheren Weg wählt,</li>
+  <li>die Übergabe an den vorhandenen <b>Pure-Pursuit-Regler</b>,</li>
+  <li>eine <b>Schleife</b>, die nach einer gewissen Strecke neu plant,</li>
+  <li>eine <b>Anzeige</b> der geplanten Wege, bevor sie in den Regler gehen, mit Knöpfen zum <b>Abfahren</b> und <b>Stoppen</b>.</li>
+</ul>
+
+<div class="box"><b>Grundidee</b>Jeder Baustein ist eine Python-Klasse ohne ROS, mit einer klaren Schnittstelle. ROS ist nur eine dünne Hülle darum. So lässt sich jeder Teil einzeln austauschen, und die ganze Kette lässt sich offline mit aufgezeichneten Roboterdaten testen. Das Muster gibt es im Repo schon: <code>PurePursuitCore</code> in <code>scripts/pure_pursuit.py</code>.</div>
+
+<h2>2. Datenfluss</h2>
+<div class="fig">
+<svg viewBox="0 0 680 300" width="100%" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#000323"/></marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5b6072"/></marker>
+  </defs>
+  <!-- Robot area -->
+  <rect x="4" y="4" width="672" height="200" rx="8" fill="#f4f7fb" stroke="#cfd6e2"/>
+  <text x="16" y="22" font-size="10" font-weight="700" fill="#5b6072">AUF DEM ROBOTER</text>
+  <text x="300" y="22" font-size="10" font-weight="600" fill="#5b6072">Planer-Node  fm_planner_node.py</text>
+  <rect x="210" y="30" width="458" height="96" rx="6" fill="none" stroke="#000323" stroke-dasharray="4 3"/>
+
+  <!-- inputs -->
+  <g font-size="9.5" fill="#000323">
+    <rect x="16" y="34" width="120" height="84" rx="5" fill="#fff" stroke="#cfd6e2"/>
+    <text x="26" y="52" font-weight="700">Eingänge</text>
+    <text x="26" y="68" class="m">/scan  (9 Hz)</text>
+    <text x="26" y="82">/odom  (50 Hz)</text>
+    <text x="26" y="96">/tf</text>
+    <text x="26" y="110">/goal_pose  (RViz)</text>
+  </g>
+  <!-- pipeline boxes -->
+  <g font-size="10" font-weight="700" text-anchor="middle">
+    <rect x="222" y="48" width="98" height="56" rx="5" fill="#000323"/>
+    <text x="271" y="72" fill="#fff">PreProcessor</text><text x="271" y="88" fill="#a6ddff" font-weight="500" font-size="8.5">Observation</text>
+    <rect x="336" y="48" width="98" height="56" rx="5" fill="#000323"/>
+    <text x="385" y="72" fill="#fff">FM-Modell</text><text x="385" y="88" fill="#a6ddff" font-weight="500" font-size="8.5">K Wege</text>
+    <rect x="450" y="48" width="98" height="56" rx="5" fill="#000323"/>
+    <text x="499" y="72" fill="#fff">Auswahl</text><text x="499" y="88" fill="#a6ddff" font-weight="500" font-size="8.5">1 Weg / Stopp</text>
+    <rect x="564" y="48" width="96" height="56" rx="5" fill="#a6ddff" stroke="#000323"/>
+    <text x="612" y="72" fill="#000323">Supervisor</text><text x="612" y="88" fill="#000323" font-weight="500" font-size="8.5">Zustand, Neuplanen</text>
+  </g>
+  <line x1="136" y1="76" x2="220" y2="76" stroke="#000323" stroke-width="1.4" marker-end="url(#a)"/>
+  <line x1="320" y1="76" x2="334" y2="76" stroke="#000323" stroke-width="1.4" marker-end="url(#a)"/>
+  <line x1="434" y1="76" x2="448" y2="76" stroke="#000323" stroke-width="1.4" marker-end="url(#a)"/>
+  <line x1="548" y1="76" x2="562" y2="76" stroke="#000323" stroke-width="1.4" marker-end="url(#a)"/>
+
+  <!-- gate to pure pursuit -->
+  <g font-size="10" font-weight="700" text-anchor="middle">
+    <rect x="450" y="146" width="98" height="46" rx="5" fill="#fff" stroke="#000323"/>
+    <text x="499" y="166" fill="#000323">pure_pursuit.py</text><text x="499" y="181" fill="#5b6072" font-weight="500" font-size="8.5">Regler (besteht)</text>
+    <rect x="300" y="146" width="100" height="46" rx="5" fill="#fff" stroke="#000323"/>
+    <text x="350" y="166" fill="#000323">scout_base</text><text x="350" y="181" fill="#5b6072" font-weight="500" font-size="8.5">Fahrgestell</text>
+  </g>
+  <path d="M612,104 L612,169 L550,169" fill="none" stroke="#000323" stroke-width="1.4" marker-end="url(#a)"/>
+  <text x="606" y="141" font-size="8.5" fill="#000323" text-anchor="end"><tspan font-weight="700">/fm_path</tspan><tspan fill="#5b6072" font-size="8"> (nur nach Freigabe)</tspan></text>
+  <line x1="450" y1="169" x2="402" y2="169" stroke="#000323" stroke-width="1.4" marker-end="url(#a)"/>
+  <text x="425" y="162" font-size="8.5" fill="#000323" font-weight="600" text-anchor="middle">/cmd_vel</text>
+
+  <!-- PC area -->
+  <rect x="4" y="214" width="672" height="82" rx="8" fill="#fff" stroke="#cfd6e2"/>
+  <text x="16" y="232" font-size="10" font-weight="700" fill="#5b6072">AUF DEM PC (über DDS/WLAN)</text>
+  <g font-size="10" font-weight="700" text-anchor="middle">
+    <rect x="100" y="240" width="150" height="46" rx="5" fill="#e8f6ff" stroke="#000323"/>
+    <text x="175" y="259" fill="#000323">RViz</text><text x="175" y="274" fill="#5b6072" font-weight="500" font-size="8.5">Karte, Kandidaten, Ziel-Klick</text>
+    <rect x="420" y="240" width="170" height="46" rx="5" fill="#e8f6ff" stroke="#000323"/>
+    <text x="505" y="259" fill="#000323">Bedienfenster</text><text x="505" y="274" fill="#5b6072" font-weight="500" font-size="8.5">Abfahren · Stopp · Neu planen</text>
+  </g>
+  <path d="M175,240 L175,190 L76,190 L76,120" fill="none" stroke="#5b6072" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#g)"/>
+  <text x="82" y="184" font-size="8" fill="#5b6072">/goal_pose (Klick)</text>
+  <path d="M600,104 L600,128 L262,128 L262,238" fill="none" stroke="#5b6072" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#g)"/>
+  <text x="270" y="224" font-size="8" fill="#5b6072">/fm/candidates, /fm/preview, /fm/state</text>
+  <path d="M590,262 L660,262 L660,108" fill="none" stroke="#5b6072" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#g)"/>
+  <text x="596" y="256" font-size="8" fill="#5b6072">Services /fm/*</text>
+</svg>
+</div>
+<div class="cap">Bild 1: Durchgezogen = Planungskette auf dem Roboter, gestrichelt = Anzeige und Bedienung vom PC aus.</div>
+
+<p>Der Planer läuft auf dem Roboter, nah an Sensoren und Regler. RViz und das Bedienfenster laufen auf dem PC und sprechen über ROS&nbsp;2 (DDS) mit dem Roboter. Die Firewall ist dafür freigegeben.</p>
+
+<h2>3. Die Bausteine</h2>
+<table>
+  <tr><th style="width:21%">Baustein</th><th style="width:27%">Schnittstelle</th><th>Aufgabe</th></tr>
+  <tr><td><b>PreProcessor</b><br><span class="mono">preprocessor.py</span></td><td><span class="mono">Scan, Pose, v, ω, Ziel → Observation → Netz-Eingang</span></td>
+      <td>Sammelt alle Eingänge und bereitet sie <b>genau wie im Training</b> auf:
+        <ul>
+          <li>Scan: 1450 Strahlen, Strahl 0 = vorne, gegen den Uhrzeigersinn; Strahl 0 und 1449 auf <code>inf</code>; 360 Sektoren → 720 Werte</li>
+          <li>Ziel: von <code>map</code> nach <code>base_link</code>, geteilt durch 4&nbsp;m; weiter entfernte Ziele werden auf etwa 4&nbsp;m gekürzt</li>
+          <li>v0 / 0,8 und ω0 / 1,5 aus <code>/odom</code></li>
+          <li>merkt sich die <b>Pose zum Zeitpunkt des Scans</b>, damit der Weg später richtig in der Welt liegt</li>
+        </ul></td></tr>
+  <tr><td><b>FM-Modell</b><br><span class="mono">model.py</span></td><td><span class="mono">plan(obs, K) → [K, 20, 2] in m</span></td>
+      <td>Zieht K = 8 bis 16 Wege in 20 Euler-Schritten. Die Inferenz läuft in <b>NumPy</b>, die Gewichte werden direkt aus <code>model.pt</code> gelesen. So braucht der Roboter kein PyTorch. Ein anderes Modell lässt sich über dieselbe Schnittstelle einsetzen.</td></tr>
+  <tr><td><b>Auswahl</b><br><span class="mono">selection.py</span></td><td><span class="mono">K Wege + Scan → 1 Weg oder Stopp</span></td>
+      <td>Prüft jeden Weg gegen den Scan (Fahrzeugkreis r = 0,3&nbsp;m) und kürzt aufgefüllte Endpunkte. Liegen alle Punkte innerhalb von 0,15&nbsp;m, gilt der Weg als „Stopp“. Wählt dann den kollisionsfreien Weg mit dem besten Fortschritt zum Ziel. Kollidieren alle Wege, folgt Stopp.</td></tr>
+  <tr><td><b>Geometrie</b><br><span class="mono">geometry.py</span></td><td>Frames, Weglänge</td>
+      <td>Rechnet zwischen <code>base_link</code>, <code>odom</code> und <code>map</code> um und erzeugt <code>nav_msgs/Path</code>.</td></tr>
+  <tr><td><b>Neuplanen</b><br><span class="mono">replan_policy.py</span></td><td><span class="mono">Fortschritt → ja/nein</span></td>
+      <td>Entscheidet, wann ein neuer Plan nötig ist (Abschnitt 5).</td></tr>
+  <tr><td><b>Supervisor</b><br><span class="mono">supervisor.py</span></td><td>Ereignisse → Zustand, Aktionen</td>
+      <td>Zustandsautomat: Er hält Wege zurück, bis sie freigegeben sind, und stoppt sofort (Abschnitt 4).</td></tr>
+  <tr><td><b>Regler</b><br><span class="mono">scripts/pure_pursuit.py</span></td><td><span class="mono">/fm_path → /cmd_vel</span></td>
+      <td>Besteht schon und bleibt unverändert. Ein neuer Pfad ersetzt den alten, ein <b>leerer Pfad hält sofort an</b>. Der MPC (<code>mpc_run.py</code>) könnte über dieselbe Schnittstelle eingesetzt werden.</td></tr>
+</table>
+
+<h3>Ordnerstruktur</h3>
+<pre>Flowmatching_Implementation/
+├── fm_planner/                 reines Python (NumPy), ohne ROS, offline testbar
+│   ├── config.py               alle Parameter an einer Stelle
+│   ├── observation.py          Datenklasse: Scan, Pose zur Scanzeit, v0, ω0, Ziel
+│   ├── preprocessor.py         Observation → Netz-Eingang
+│   ├── model.py                Netz in NumPy, liest model.pt
+│   ├── selection.py            Kollisionscheck, Stopp erkennen, Weg wählen
+│   ├── geometry.py             Frames, Pfade
+│   ├── replan_policy.py        wann neu geplant wird
+│   └── supervisor.py           Zustandsautomat
+├── nodes/fm_planner_node.py    ROS-Hülle auf dem Roboter
+├── scripts/pure_pursuit.py     Regler (besteht)
+├── telemetry/fm_panel.py       Bedienfenster auf dem PC
+├── telemetry/scout.rviz        ergänzt um Ziel-Werkzeug und Kandidaten
+├── config/fm_planner.yaml
+├── FMModell/08_mix_v2_512x4/   Gewichte und Trainings-Config
+└── sim/                        Offline-Simulation mit Roboterdaten (Abschnitt 8)</pre>
+
+<div class="box"><b>Warum ein Planer-Node und nicht ein Node pro Baustein?</b>Scan, Pose zur Scanzeit und Ziel müssen genau zusammenpassen. Über mehrere ROS-Nodes verteilt kämen Synchronisationsprobleme und zusätzliche Verzögerung dazu, ohne dass man etwas gewinnt. Modular sind die Klassen. Den Regler halten wir als eigenen Node, weil er unabhängig vom Planer weiter anhalten können muss.</div>
+
+<h2 class="pb">4. Anzeige, Freigabe und Zustände</h2>
+<p>Jeder geplante Weg wird erst angezeigt und geht erst danach in den Regler. Der Supervisor sendet nur im Zustand <b>DRIVING</b> auf <code>/fm_path</code>.</p>
+
+<div class="fig">
+<svg viewBox="0 0 680 190" width="100%" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#000323"/></marker></defs>
+  <g font-size="11" font-weight="700" text-anchor="middle">
+    <rect x="20" y="70" width="110" height="44" rx="22" fill="#fff" stroke="#000323" stroke-width="1.5"/><text x="75" y="96" fill="#000323">IDLE</text>
+    <rect x="200" y="70" width="120" height="44" rx="22" fill="#a6ddff" stroke="#000323" stroke-width="1.5"/><text x="260" y="96" fill="#000323">PREVIEW</text>
+    <rect x="400" y="70" width="120" height="44" rx="22" fill="#000323"/><text x="460" y="96" fill="#fff">DRIVING</text>
+    <rect x="560" y="70" width="100" height="44" rx="22" fill="#fff" stroke="#000323" stroke-width="1.5"/><text x="610" y="96" fill="#000323">STOPPED</text>
+  </g>
+  <g font-size="8.8" fill="#000323">
+    <line x1="130" y1="92" x2="198" y2="92" stroke="#000323" stroke-width="1.3" marker-end="url(#b)"/>
+    <text x="164" y="84" text-anchor="middle">Ziel geklickt</text>
+    <line x1="320" y1="92" x2="398" y2="92" stroke="#000323" stroke-width="1.3" marker-end="url(#b)"/>
+    <text x="359" y="84" text-anchor="middle" font-weight="700">[Abfahren]</text>
+    <line x1="520" y1="92" x2="558" y2="92" stroke="#000323" stroke-width="1.3" marker-end="url(#b)"/>
+    <text x="539" y="84" text-anchor="middle" font-weight="700">[Stopp]</text>
+    <path d="M240,70 C230,30 290,30 280,70" fill="none" stroke="#000323" stroke-width="1.2" marker-end="url(#b)"/>
+    <text x="260" y="26" text-anchor="middle">[Neu planen]</text>
+    <path d="M440,70 C430,30 490,30 480,70" fill="none" stroke="#000323" stroke-width="1.2" marker-end="url(#b)"/>
+    <text x="460" y="22" text-anchor="middle">Neuplan-Bedingung:</text>
+    <text x="460" y="34" text-anchor="middle">planen, weiterfahren</text>
+    <path d="M440,114 C420,170 120,170 90,116" fill="none" stroke="#000323" stroke-width="1.2" marker-end="url(#b)"/>
+    <text x="265" y="172" text-anchor="middle">Ziel erreicht oder Netz sagt „Stopp“</text>
+    <path d="M610,114 C600,150 380,150 290,116" fill="none" stroke="#000323" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#b)"/>
+    <text x="560" y="150" text-anchor="start" fill="#5b6072">neu planen / neues Ziel</text>
+  </g>
+</svg>
+</div>
+<div class="cap">Bild 2: Zustandsautomat im Supervisor. [Stopp] ist aus jedem Zustand erreichbar und sendet sofort einen leeren Pfad an den Regler.</div>
+
+<h3>Zwei Betriebsarten</h3>
+<table>
+  <tr><th style="width:22%">Modus</th><th>Verhalten</th><th style="width:28%">Wofür</th></tr>
+  <tr><td><b>Einzelschritt</b></td><td>Jeder neue Plan wird angezeigt und erst nach [Abfahren] gefahren. Am Ende eines Wegs hält der Roboter und wartet.</td><td>erste Fahrten, Fehlersuche</td></tr>
+  <tr><td><b>Auto</b></td><td>Nach einmal [Abfahren] plant der Planer selbstständig neu und fährt weiter. Alle Pläne sind live sichtbar, [Stopp] geht jederzeit.</td><td>flüssige Fahrt zum Ziel</td></tr>
+</table>
+
+<h3>Was man sieht</h3>
+<div class="two">
+<div>
+<p><b>RViz (PC)</b></p>
+<ul>
+  <li><b>Ziel per Klick</b> mit dem Werkzeug „2D Goal Pose“ auf die Karte. Es wird auf <code>/goal_pose</code> im Frame <code>map</code> gesendet. Das Ziel bleibt damit fest auf der Karte und wird bei jedem Neuplanen neu ins Fahrzeugframe umgerechnet.</li>
+  <li>Alle K Kandidaten als Linien: <b>grau</b> = möglich, <b>rot</b> = kollidiert, <b>dick hellblau</b> = ausgewählt.</li>
+  <li>Der Weg, dem der Regler gerade folgt (<code>/pp_path</code>).</li>
+</ul>
+</div>
+<div>
+<p><b>Bedienfenster (PC)</b></p>
+<ul>
+  <li>Knöpfe <b>Abfahren</b>, <b>Stopp</b>, <b>Neu planen</b> und der Schalter Einzelschritt/Auto.</li>
+  <li>Anzeige von Zustand, Abstand zum Ziel, Planungszeit und Zahl der kollisionsfreien Kandidaten.</li>
+  <li>Die Knöpfe rufen ROS-Services auf dem Roboter auf. RViz selbst hat keine passenden Knöpfe, darum ein eigenes kleines Fenster.</li>
+</ul>
+</div>
+</div>
+
+<h2>5. Neu planen während der Fahrt</h2>
+<p>Ein Weg ist höchstens 2&nbsp;m lang und endet oft früher, an der Sichtgrenze. Darum wird während der Fahrt neu geplant, sobald eine der Bedingungen eintritt:</p>
+<table>
+  <tr><th style="width:38%">Bedingung</th><th style="width:18%">Startwert</th><th>Begründung</th></tr>
+  <tr><td>gefahrene Strecke seit dem letzten Plan</td><td>0,5 m</td><td>regelmäßig neue Sicht einbeziehen</td></tr>
+  <tr><td>verbleibende Weglänge</td><td>&lt; 0,8 m</td><td>vor der Bremszone von Pure Pursuit (0,5&nbsp;m) neu planen, damit die Fahrt nicht ruckelt</td></tr>
+  <tr><td>Zeit seit dem letzten Plan</td><td>2 s</td><td>Rückfallebene, z. B. wenn der Roboter kaum vorankommt</td></tr>
+</table>
+<p>Der Roboter fährt auf dem alten Weg weiter, bis der neue da ist. Der neue Weg wird mit der Pose zur Scanzeit in die Welt gelegt. Pure Pursuit sucht dann den nächsten Punkt auf dem neuen Weg. Alle Werte stehen in <code>config/fm_planner.yaml</code>.</p>
+
+<h2>6. Schnittstellen (ROS)</h2>
+<table>
+  <tr><th style="width:26%">Name</th><th style="width:30%">Typ</th><th>Richtung und Inhalt</th></tr>
+  <tr><td class="mono">/scan, /odom, /tf</td><td>LaserScan, Odometry, TF</td><td>Eingang Planer (bestehende Topics)</td></tr>
+  <tr><td class="mono">/goal_pose</td><td>geometry_msgs/PoseStamped</td><td>Eingang Planer, Klick in RViz, Frame <code>map</code></td></tr>
+  <tr><td class="mono">/fm/candidates</td><td>visualization_msgs/MarkerArray</td><td>Ausgang Planer: alle K Wege mit Farbe nach Bewertung</td></tr>
+  <tr><td class="mono">/fm/preview</td><td>nav_msgs/Path</td><td>Ausgang Planer: ausgewählter Weg, noch nicht freigegeben</td></tr>
+  <tr><td class="mono">/fm_path</td><td>nav_msgs/Path</td><td>Planer → Regler, <b>nur im Zustand DRIVING</b>; leer = sofort anhalten</td></tr>
+  <tr><td class="mono">/fm/state</td><td>std_msgs/String (JSON)</td><td>Zustand und Kennzahlen fürs Bedienfenster</td></tr>
+  <tr><td class="mono">/fm/go, /fm/stop, /fm/replan</td><td>std_srvs/Trigger</td><td>Knöpfe im Bedienfenster</td></tr>
+  <tr><td class="mono">/fm/auto</td><td>std_srvs/SetBool</td><td>Umschalten Einzelschritt/Auto</td></tr>
+</table>
+
+<h2>7. Sicherheit</h2>
+<ul>
+  <li><b>Stopp</b> sendet sofort einen leeren Pfad. Pure Pursuit hält dann an, das ist im Regler schon so eingebaut.</li>
+  <li><b>Watchdog</b> im Planer: Kommt zu lange kein Scan oder kein neuer Plan, sendet er einen leeren Pfad.</li>
+  <li>Stürzt der Planer ab, fährt Pure Pursuit höchstens den letzten Weg zu Ende, also maximal 2&nbsp;m, und hält dann an.</li>
+  <li>Ohne frische Odometrie hält Pure Pursuit selbst an (besteht schon).</li>
+  <li>Die Fernbedienung des Scout Mini bleibt als Not-Halt in Reichweite.</li>
+</ul>
+
+<h2>8. Vorgehen</h2>
+<table>
+  <tr><th style="width:5%">#</th><th style="width:30%">Schritt</th><th>Inhalt</th></tr>
+  <tr><td>1</td><td>Bausteine ohne ROS</td><td>PreProcessor, Modell (NumPy), Auswahl, Neuplanen, Supervisor, jeweils mit Tests</td></tr>
+  <tr><td>2</td><td>Simulation mit Roboterdaten</td><td>Echte Scans aus den Aufnahmen in <code>data/</code> durch die Kette schicken. Dazu eine geschlossene Simulation: Die SLAM-Karte aus der Aufnahme liefert per Raycasting simulierte Scans, Pure Pursuit und ein einfaches Fahrzeugmodell fahren die Wege ab, und es wird neu geplant.</td></tr>
+  <tr><td>3</td><td>ROS-Node und Anzeige</td><td>Planer-Node, Marker in RViz, Bedienfenster; zuerst mit <code>ros2 bag play</code> testen</td></tr>
+  <tr><td>4</td><td>Roboter</td><td>Einzelschritt-Modus in einem Aufbau ähnlich der Engstelle, danach Auto-Modus</td></tr>
+</table>
+
+<div class="box"><b>Grenzen des Modells</b>Das Netz ist nur auf einer simulierten Engstelle (Raum 5,4 × 5,5&nbsp;m) und ihren Varianten trainiert. Andere Umgebungen sind ungetestet. Es hat kein Gedächtnis und sieht nur den aktuellen Scan. Häufigster Fehler: Es fährt über die Sichtgrenze hinaus. Dagegen hilft der Kollisionscheck in der Auswahl.</div>
+
+</body>
+</html>
