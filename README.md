@@ -65,12 +65,16 @@ Fahrt), `s` = Gesamtverlauf als CSV und PNG nach `logs/` speichern. Einzeln star
 1. In RViz das Werkzeug **Publish Point** wählen (Taste `p`) und auf die Karte klicken. Der Punkt erscheint
    gelb als „Kandidat“.
 2. Im Fenster FM-Ziel auf **Als Ziel setzen** klicken (oder Enter). Der Punkt wird grün und geht als
-   `geometry_msgs/PointStamped` im Frame `map` auf **`/fm_goal`**. Das Topic ist „transient local“, ein später
-   gestarteter Abonnent bekommt das letzte Ziel also trotzdem.
+   `geometry_msgs/PointStamped` im Frame `map` auf **`/fm_goal`**.
 
 Ein neuer Klick ändert nur den Kandidaten, das aktive Ziel bleibt bis zur nächsten Bestätigung. Der Collector
 (`collector/fm_collect.py`) übernimmt `/fm_goal` und rechnet es bei jedem Scan per TF in den Fahrzeugframe um.
-Das Ziel gibt es nur, solange das Fenster FM-Ziel offen ist.
+
+**Sicherheit: Fenster zu = Flow Matching hält an.** Das Fenster sendet das aktive Ziel 5-mal pro Sekunde
+(Herzschlag, best effort). Der Collector verwirft das Ziel, wenn länger als 1 s nichts ankommt (Fenster
+abgestürzt, PC hängt, WLAN weg). Beim normalen Schließen sendet das Fenster zusätzlich „kein Ziel“, dann stoppt
+es sofort. Ohne gültiges Ziel entstehen keine Pakete und keine Pfade, und die Pfade verschwinden aus RViz.
+Details: `docs/sicherheit_ziel_herzschlag_2026-12-14.md`.
 
 Voraussetzung: Die ROS-2-Topics des Roboters kommen in WSL an. Dafür muss einmalig die
 WSL-Firewall freigegeben werden, siehe [SYSTEM.md](SYSTEM.md), Abschnitt 5.2.

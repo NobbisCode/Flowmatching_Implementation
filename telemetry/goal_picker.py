@@ -8,16 +8,20 @@ Ablauf:
      Der Punkt wird grün und auf /fm_goal gesendet.
   Ein neuer Klick ersetzt nur den Kandidaten, das aktive Ziel bleibt, bis es bestätigt wird.
 
+Sicherheit: Das aktive Ziel wird 5-mal pro Sekunde neu gesendet (Herzschlag). Der Collector auf dem Roboter
+verwirft es, wenn länger als 1 s nichts kommt (Fenster abgestürzt, PC hängt, WLAN weg). Beim normalen Schließen
+sendet das Fenster zusätzlich "kein Ziel" (Punkt = NaN), dann stoppt der Roboter sofort.
+
 Topics:
   ein   /clicked_point   geometry_msgs/PointStamped   aus RViz (Frame map)
-  aus   /fm_goal         geometry_msgs/PointStamped   bestätigtes Ziel im Frame map (transient local:
-                                                      später startende Abonnenten bekommen das letzte Ziel)
+  aus   /fm_goal         geometry_msgs/PointStamped   bestätigtes Ziel im Frame map, 5 Hz; NaN = kein Ziel
   aus   /fm_goal_markers visualization_msgs/MarkerArray  gelb = Kandidat, grün = aktives Ziel
 
     python3 telemetry/goal_picker.py
 """
 import signal
 import threading
+import time
 import tkinter as tk
 
 import rclpy
@@ -27,8 +31,13 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from visualization_msgs.msg import Marker, MarkerArray
 
+HEARTBEAT_S = 0.2       # so oft wird das aktive Ziel neu gesendet (Collector: verwirft es nach 1 s ohne Nachricht)
+
 LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                      durability=DurabilityPolicy.TRANSIENT_LOCAL)
+# Ziel-Herzschlag: best effort, damit im WLAN ein verlorenes Paket die folgenden nicht aufhält (bei "reliable"
+# wurden Lücken bis 1,3 s gemessen). Kein transient local nötig: der Herzschlag kommt ohnehin alle 0,2 s.
+GOAL_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
 
 
 class GoalPicker(Node):
@@ -38,8 +47,29 @@ class GoalPicker(Node):
         self.candidate = None    # PointStamped
         self.goal = None         # PointStamped
         self.create_subscription(PointStamped, "/clicked_point", self.on_click, 10)
-        self.pub_goal = self.create_publisher(PointStamped, "/fm_goal", LATCHED)
+        self.pub_goal = self.create_publisher(PointStamped, "/fm_goal", GOAL_QOS)
         self.pub_markers = self.create_publisher(MarkerArray, "/fm_goal_markers", LATCHED)
+        self.create_timer(HEARTBEAT_S, self.heartbeat)
+
+    def heartbeat(self):
+        with self.lock:
+            goal = self.goal
+        if goal is not None:
+            goal.header.stamp = self.get_clock().now().to_msg()
+            self.pub_goal.publish(goal)
+
+    def clear_goal(self):
+        """Ziel zurücknehmen: "kein Ziel" senden (NaN), Marker entfernen."""
+        with self.lock:
+            self.goal = self.candidate = None
+        msg = PointStamped()
+        msg.header.frame_id = "map"
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.point.x = msg.point.y = msg.point.z = float("nan")
+        for _ in range(5):       # best effort: mehrfach senden, damit es sicher ankommt
+            self.pub_goal.publish(msg)
+            time.sleep(0.05)
+        self.publish_markers()
 
     def on_click(self, msg):
         with self.lock:
@@ -120,9 +150,13 @@ def main():
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: root.quit())
     root.after(100, refresh)
+    root.protocol("WM_DELETE_WINDOW", root.quit)
     try:
         root.mainloop()
     finally:
+        # Sicherheit: beim Schließen das Ziel zurücknehmen, damit der Roboter keine neuen Pfade mehr rechnet
+        node.clear_goal()
+        time.sleep(0.2)          # dem "kein Ziel" Zeit geben, über das Netz rauszugehen
         node.destroy_node()
         rclpy.try_shutdown()
 

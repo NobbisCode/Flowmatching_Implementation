@@ -13,6 +13,9 @@ Das Ziel
   ohne --goal   von /fm_goal (geometry_msgs/PointStamped, Frame map, aus telemetry/goal_picker.py). Es wird bei
                 jedem Scan mit der neuesten TF in den Fahrzeugframe base_link umgerechnet, bleibt also fest an
                 seinem Ort in der Karte, auch wenn der Roboter fährt.
+                Sicherheit: Das Ziel gilt nur, solange es laufend kommt (Herzschlag 5 Hz). Kommt länger als
+                GOAL_TIMEOUT (1 s, Empfangszeit auf dem Roboter) nichts, oder kommt "kein Ziel" (NaN), gibt es
+                keine Pakete mehr, bis wieder ein Ziel kommt.
   mit --goal    fest im Fahrzeugframe: x nach vorne, y nach links, in Metern.
 
 Inhalt des Pakets (.npz)
@@ -62,9 +65,10 @@ MIN_RANGE = 0.15        # m, für die inverse Kodierung
 V_NORM = 0.8            # m/s
 W_NORM = 1.5            # rad/s
 MAX_ODOM_DT = 0.1       # s, so weit dürfen Scan und zugeordnete Odometrie auseinanderliegen
+GOAL_TIMEOUT = 1.0      # s ohne /fm_goal (Herzschlag 5 Hz), danach gilt das Ziel als abgelaufen
 VEHICLE_FRAME = "base_link"
-# wie /fm_goal gesendet wird (telemetry/goal_picker.py): das letzte Ziel bekommt auch, wer später startet
-GOAL_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+# wie /fm_goal gesendet wird (telemetry/goal_picker.py): Herzschlag 5 Hz, best effort
+GOAL_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
 
 
 # ── Aufbereitung (ohne ROS) ──────────────────────────────────────────────────
@@ -168,7 +172,9 @@ class Collector(Node):
     def __init__(self, name="fm_collect", fixed_goal=None):
         super().__init__(name)
         self.fixed_goal = None if fixed_goal is None else (float(fixed_goal[0]), float(fixed_goal[1]))
-        self.goal_msg = None     # letztes /fm_goal (PointStamped)
+        self.goal_msg = None     # letztes /fm_goal (PointStamped), None = kein Ziel
+        self.goal_recv = None    # time.monotonic() beim Empfang des letzten /fm_goal
+        self.goal_state = None   # zuletzt gemeldeter Zustand, damit Wechsel nur einmal geloggt werden
         self.scan = None
         self.scan_new = False    # Scan noch nicht verpackt (Dauer-Modus)
         self.n_scan = 0          # empfangene Nachrichten (Dauer-Modus zählt pro Sekunde)
@@ -183,9 +189,21 @@ class Collector(Node):
             self.create_subscription(PointStamped, "/fm_goal", self.on_goal, GOAL_QOS)
 
     def on_goal(self, msg):
-        self.goal_msg = msg
-        self.get_logger().info(f"Neues Ziel von /fm_goal: ({msg.point.x:+.2f}, {msg.point.y:+.2f}) m "
-                               f"im Frame {msg.header.frame_id}")
+        self.goal_recv = time.monotonic()
+        if not (math.isfinite(msg.point.x) and math.isfinite(msg.point.y)):
+            self.goal_msg = None
+            self._goal_log("cleared", "Ziel zurückgenommen (Fenster FM-Ziel geschlossen): keine Pakete mehr")
+            return
+        old, self.goal_msg = self.goal_msg, msg
+        if old is None or (old.point.x, old.point.y) != (msg.point.x, msg.point.y) or self.goal_state != "ok":
+            self.goal_state = "ok"
+            self.get_logger().info(f"Ziel von /fm_goal: ({msg.point.x:+.2f}, {msg.point.y:+.2f}) m "
+                                   f"im Frame {msg.header.frame_id}")
+
+    def _goal_log(self, state, text):
+        if self.goal_state != state:
+            self.goal_state = state
+            self.get_logger().warning(text)
 
     def on_scan(self, msg):
         self.scan = msg
@@ -214,6 +232,11 @@ class Collector(Node):
         g = self.goal_msg
         if g is None:
             return None, None, "kein Ziel auf /fm_goal"
+        age = time.monotonic() - self.goal_recv
+        if age > GOAL_TIMEOUT:
+            self._goal_log("timeout", f"Ziel abgelaufen: seit {age:.1f} s kein /fm_goal (Fenster FM-Ziel zu, "
+                                      f"PC oder WLAN weg?): keine Pakete mehr")
+            return None, None, f"Ziel abgelaufen (seit {age:.1f} s kein /fm_goal)"
         try:
             tf = self.tf_buffer.lookup_transform(VEHICLE_FRAME, g.header.frame_id, Time(),
                                                  timeout=Duration(seconds=0.05))

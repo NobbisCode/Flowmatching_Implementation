@@ -10,7 +10,8 @@ Zu jedem neuen Scan:
     source /opt/ros/lyrical/setup.bash
     ~/fm_ws/venv/bin/python collector/fm_pfade_node.py [--k 10] [--model FMModell/<ordner>] [--goal X Y]
 
-Ohne Ziel auf /fm_goal (und ohne --goal) wartet der Node und zieht keine Pfade.
+Ohne gültiges Ziel zieht der Node keine Pfade und nimmt die alten aus RViz: kein /fm_goal, Ziel zurückgenommen
+(Fenster FM-Ziel geschlossen) oder länger als 1 s kein Herzschlag vom Fenster (siehe fm_collect.py).
 """
 
 import argparse
@@ -33,18 +34,25 @@ class PfadeNode(Collector):
         self.mod, self.model, self.cfg, self.model_dir, self.k = mod, model, cfg, model_dir, k
         self.pub = self.create_publisher(MarkerArray, "/fm_paths", 10)
         self.n_done, self.t_net, self.t_last_log = 0, [], time.time()
+        self.showing = False
 
     def step(self):
         """Zum neuesten Scan Pfade ziehen und senden."""
         pkg, reason = self.package_for_scan(self.cfg, self.model_dir)
         if pkg is None:
-            self.get_logger().info(f"Kein Paket: {reason}", throttle_duration_sec=5.0)
+            if self.showing:     # Sicherheit: alte Pfade sofort aus RViz nehmen, nicht erst nach 1 s
+                clear = Marker()
+                clear.action = Marker.DELETEALL
+                self.pub.publish(MarkerArray(markers=[clear]))
+                self.showing = False
+            self.get_logger().info(f"Kein Paket, keine Pfade: {reason}", throttle_duration_sec=5.0)
             return
         t0 = time.perf_counter()
         wege = self.mod.ziehen(self.model, self.cfg, pkg["lidar"], pkg["cond"], k=self.k, seed=self.n_done)
         self.t_net.append(time.perf_counter() - t0)
         goal = pkg["goal"]
         self.publish(wege, goal)
+        self.showing = True
         self.n_done += 1
         if time.time() - self.t_last_log >= 5.0:
             self.get_logger().info(
