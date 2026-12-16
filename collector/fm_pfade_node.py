@@ -7,11 +7,11 @@ Zu jedem neuen Scan:
   2. K Pfade ziehen (Standard: FMModell/08_mix_v2_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
   3. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Frame base_link, Zeitstempel des Scans)
 
-    ./fm_paths.sh [--k 10] [--model FMModell/<ordner>] [--goal X Y]      # kurz, aus dem Repo-Ordner
+    ./fm_paths.sh [--k 1] [--model FMModell/<ordner>] [--goal X Y]      # kurz, aus dem Repo-Ordner
 
     # ausgeschrieben (das macht fm_paths.sh):
     source /opt/ros/lyrical/setup.bash
-    ~/fm_ws/venv/bin/python collector/fm_pfade_node.py [--k 10] [--model FMModell/<ordner>] [--goal X Y]
+    ~/fm_ws/venv/bin/python collector/fm_pfade_node.py [--k 1] [--model FMModell/<ordner>] [--goal X Y]
 
 Ohne gültiges Ziel zieht der Node keine Pfade und nimmt die alten aus RViz: kein /fm_goal, Ziel zurückgenommen
 (Fenster FM-Ziel geschlossen) oder länger als 1 s kein Herzschlag vom Fenster (siehe fm_collect.py).
@@ -96,7 +96,7 @@ class PfadeNode(Collector):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--model", default=DEFAULT_MODEL, help="Modellordner (Standard: 08_mix_v2_512x4)")
-    p.add_argument("--k", type=int, default=10, help="Pfade pro Scan")
+    p.add_argument("--k", type=int, default=1, help="Pfade pro Scan (Standard 1: Qualität eines einzelnen Pfads prüfen)")
     p.add_argument("--goal", type=float, nargs=2, default=None, metavar=("X", "Y"),
                    help="festes Ziel in m im Fahrzeugframe. Ohne: Ziel von /fm_goal")
     args = p.parse_args()

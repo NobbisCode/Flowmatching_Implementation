@@ -2,8 +2,8 @@
 # FM-Pfade starten (auf dem Roboter, während fmlaunch läuft):
 # Lidar + Ziel (/fm_goal) -> Flow-Matching-Netz -> Pfade auf /fm_paths (RViz "FM-Pfade"). Fährt NICHT.
 #
-#   ./fm_paths.sh                                  # Modell 08, 10 Pfade, Ziel per Klick in RViz
-#   ./fm_paths.sh --k 16                           # mehr Pfade
+#   ./fm_paths.sh                                  # Modell 08, 1 Pfad,  Ziel per Klick in RViz
+#   ./fm_paths.sh --k 16                           # 16 Pfade (Streuung des Modells sehen)
 #   ./fm_paths.sh --goal 1.5 0.0                   # festes Ziel im Fahrzeugframe (x vorne, y links)
 #   ./fm_paths.sh --model FMModell/dummy_untrained # anderes Modell
 #

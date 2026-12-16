@@ -11,13 +11,13 @@ Drei Terminals. Der Roboter fährt dabei **nicht**, es werden nur Pfade angezeig
 | # | Wo | Befehl | Was passiert |
 |---|---|---|---|
 | 1 | Roboter (SSH) | `fmlaunch` | Roboter-Software: Motoren, Lidar, Odometrie, SLAM (mit `config/slam_fast.yaml`) |
-| 2 | Roboter (SSH) | `cd ~/fm_ws/src/Flowmatching_Implementation && ./fm_paths.sh` | Lidar + Ziel → Modell `08_mix_v2_512x4` → 10 Pfade auf `/fm_paths` |
+| 2 | Roboter (SSH) | `cd ~/fm_ws/src/Flowmatching_Implementation && ./fm_paths.sh` | Lidar + Ziel → Modell `08_mix_v2_512x4` → 1 Pfad (mit `--k 10` mehrere) auf `/fm_paths` |
 | 3 | PC (WSL, im Repo-Ordner) | `telemetry/open_rviz.sh` | RViz + Ziel-Fenster. Mit **Publish Point** (`p`) ein Ziel auf die Karte klicken |
 
 - `fmlaunch` ist ein Alias in `~/.bashrc` auf dem Roboter: `scoutlaunch` mit `slam_params:=…/config/slam_fast.yaml`.
   Ohne Alias geht auch `scoutlaunch`.
 - `./fm_paths.sh` sourct ROS und startet `collector/fm_pfade_node.py` mit dem Python aus `~/fm_ws/venv` (dort ist
-  torch installiert). Optionen: `--k 16` (mehr Pfade), `--goal 1.5 0.0` (festes Ziel ohne RViz),
+  torch installiert). Optionen: `--k 10` (mehrere Pfade, Standard 1), `--goal 1.5 0.0` (festes Ziel ohne RViz),
   `--model FMModell/<ordner>`.
 - Nur **eine** Instanz von `fmlaunch` starten, sonst laufen zwei SLAM-Knoten und die Karte flackert.
 
@@ -34,7 +34,7 @@ Drei Terminals. Der Roboter fährt dabei **nicht**, es werden nur Pfade angezeig
 | `scripts/mpc_run.py` | Eigenständiger MPC-ROS-Node mit eigenem Regler (`/odom`, `/cmd_vel`) |
 | `collector/fm_collect.py` | Sammelt `/scan`, `/odom` und das Ziel (`/fm_goal` per TF in den Fahrzeugframe, oder fest mit `--goal`) und bereitet sie als Eingang fürs Flow-Matching-Netz auf (`.npz` in `logs/`, `--watch` = Dauer-Modus) |
 | `fm_paths.sh` | Startet `collector/fm_pfade_node.py` auf dem Roboter (ROS sourcen, venv-Python). Siehe Schnellstart |
-| `collector/fm_pfade_node.py` | Collector-Paket → Netz (Standard: Modell 08) → 10 Pfade als Linien auf `/fm_paths` (RViz-Anzeige „FM-Pfade“). Sendet kein `/cmd_vel` |
+| `collector/fm_pfade_node.py` | Collector-Paket → Netz (Standard: Modell 08) → K Pfade (Standard 1, `--k`) als Linien auf `/fm_paths` (RViz-Anzeige „FM-Pfade“). Sendet kein `/cmd_vel` |
 | `collector/fm_netz_test.py` | Gibt Collector-Pakete live ans Netz, zieht K Wege und misst die Rechenzeit (im venv `~/fm_ws/venv` starten) |
 | `FMModell/` | Trainiertes Modell `08_mix_v2_512x4` (Standard; `model.py` lädt es nur mit torch) und das untrainierte Platzhalter-Netz `dummy_untrained` |
 | `telemetry/` | Live-Ansicht auf dem PC: RViz-Konfiguration, Ziel-Dashboard (`fm_dashboard.py`), Geschwindigkeitsplot (`speed_plot.py`) und Startskript |
