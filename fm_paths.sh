@@ -4,6 +4,7 @@
 #
 #   ./fm_paths.sh                                  # Modell 08, 1 Pfad,  Ziel per Klick in RViz
 #   ./fm_paths.sh --k 16                           # 16 Pfade (Streuung des Modells sehen)
+#   ./fm_paths.sh --seed -1                        # bei jedem Scan neues Rauschen (Standard: fester Seed 0)
 #   ./fm_paths.sh --goal 1.5 0.0                   # festes Ziel im Fahrzeugframe (x vorne, y links)
 #   ./fm_paths.sh --model FMModell/dummy_untrained # anderes Modell
 #

@@ -7,11 +7,11 @@ Zu jedem neuen Scan:
   2. K Pfade ziehen (Standard: FMModell/08_mix_v2_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
   3. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Frame base_link, Zeitstempel des Scans)
 
-    ./fm_paths.sh [--k 1] [--model FMModell/<ordner>] [--goal X Y]      # kurz, aus dem Repo-Ordner
+    ./fm_paths.sh [--k 1] [--seed 0] [--model FMModell/<ordner>] [--goal X Y]   # kurz, aus dem Repo-Ordner
 
     # ausgeschrieben (das macht fm_paths.sh):
     source /opt/ros/lyrical/setup.bash
-    ~/fm_ws/venv/bin/python collector/fm_pfade_node.py [--k 1] [--model FMModell/<ordner>] [--goal X Y]
+    ~/fm_ws/venv/bin/python collector/fm_pfade_node.py [--k 1] [--seed 0] [--model FMModell/<ordner>] [--goal X Y]
 
 Ohne gültiges Ziel zieht der Node keine Pfade und nimmt die alten aus RViz: kein /fm_goal, Ziel zurückgenommen
 (Fenster FM-Ziel geschlossen) oder länger als 1 s kein Herzschlag vom Fenster (siehe fm_collect.py).
@@ -31,9 +31,10 @@ from fm_netz_test import load_model_module
 
 
 class PfadeNode(Collector):
-    def __init__(self, mod, model, cfg, model_dir, k, fixed_goal=None):
+    def __init__(self, mod, model, cfg, model_dir, k, fixed_goal=None, seed=0):
         super().__init__("fm_pfade", fixed_goal)
         self.mod, self.model, self.cfg, self.model_dir, self.k = mod, model, cfg, model_dir, k
+        self.seed = seed                # >= 0: immer dasselbe Startrauschen; < 0: bei jedem Scan neues
         self.pub = self.create_publisher(MarkerArray, "/fm_paths", 10)
         self.n_done, self.t_net, self.t_last_log = 0, [], time.time()
         self.showing = False
@@ -50,7 +51,8 @@ class PfadeNode(Collector):
             self.get_logger().info(f"Kein Paket, keine Pfade: {reason}", throttle_duration_sec=5.0)
             return
         t0 = time.perf_counter()
-        wege = self.mod.ziehen(self.model, self.cfg, pkg["lidar"], pkg["cond"], k=self.k, seed=self.n_done)
+        seed = self.seed if self.seed >= 0 else self.n_done
+        wege = self.mod.ziehen(self.model, self.cfg, pkg["lidar"], pkg["cond"], k=self.k, seed=seed)
         self.t_net.append(time.perf_counter() - t0)
         goal = pkg["goal"]
         self.publish(wege, goal)
@@ -99,13 +101,17 @@ def main():
     p.add_argument("--k", type=int, default=1, help="Pfade pro Scan (Standard 1: Qualität eines einzelnen Pfads prüfen)")
     p.add_argument("--goal", type=float, nargs=2, default=None, metavar=("X", "Y"),
                    help="festes Ziel in m im Fahrzeugframe. Ohne: Ziel von /fm_goal")
+    p.add_argument("--seed", type=int, default=0,
+                   help="Startrauschen: fester Wert (Standard 0) = gleiches Rauschen bei jedem Scan, der Pfad ändert "
+                        "sich nur mit Scan und Ziel. -1 = bei jedem Scan neues Rauschen (Pfad springt, zeigt die Streuung)")
     args = p.parse_args()
 
     mod = load_model_module(args.model)
     model, cfg = mod.load_model(args.model)
     rclpy.init()
-    node = PfadeNode(mod, model, cfg, args.model, args.k, args.goal)
-    node.get_logger().info(f"Modell {args.model}, K = {args.k}. Sendet Pfade auf /fm_paths, kein /cmd_vel.")
+    node = PfadeNode(mod, model, cfg, args.model, args.k, args.goal, args.seed)
+    seed_txt = f"Seed {args.seed} (fest)" if args.seed >= 0 else "Seed neu je Scan"
+    node.get_logger().info(f"Modell {args.model}, K = {args.k}, {seed_txt}. Sendet Pfade auf /fm_paths, kein /cmd_vel.")
     try:
         while rclpy.ok():
             rclpy.spin_once(node, timeout_sec=0.05)
