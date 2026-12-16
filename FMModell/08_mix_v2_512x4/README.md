@@ -32,3 +32,17 @@ Kollision pro Sample (K = 16), Testsets mit Seed 12345 (fremde Szenen):
 | v2: Tasche zu | 2,4 % | 0,0 % | 2,4 cm | 89 % |
 
 Ein- und Ausgänge, Laden und Ziehen: siehe [../README.md](../README.md).
+
+## Auf dem Roboter benutzen
+
+`model.py` in diesem Ordner lädt `model.pt` ohne den Trainingscode (nur torch), mit derselben Schnittstelle wie
+`dummy_untrained`:
+
+```bash
+~/fm_ws/venv/bin/python collector/fm_pfade_node.py --model FMModell/08_mix_v2_512x4 --k 10
+```
+
+Der Netzaufbau ist aus `Flow_Matching/Model.py` / `Train.py` (Branch `dataset-realistic-lidar-parcours` im
+Trainings-Repo) übernommen. Geprüft am 16.12.2026: gleiche Eingaben und gleicher Seed ergeben exakt dieselben
+Wege wie `load_run` + `sample` des Trainingscodes (Abweichung 0), und `lidar_features` im Collector stimmt exakt
+mit dem Training überein.
