@@ -4,9 +4,12 @@
 Zu jedem neuen Scan:
   1. Paket vom Collector (collector/fm_collect.py): lidar [720], cond [4], Ziel von /fm_goal schon im
      Fahrzeugframe base_link
-  2. K Pfade ziehen (Standard: FMModell/dummy_untrained, untrainiert -> Pfade sind Unsinn)
+  2. K Pfade ziehen (Standard: FMModell/08_mix_v2_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
   3. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Frame base_link, Zeitstempel des Scans)
 
+    ./fm_paths.sh [--k 10] [--model FMModell/<ordner>] [--goal X Y]      # kurz, aus dem Repo-Ordner
+
+    # ausgeschrieben (das macht fm_paths.sh):
     source /opt/ros/lyrical/setup.bash
     ~/fm_ws/venv/bin/python collector/fm_pfade_node.py [--k 10] [--model FMModell/<ordner>] [--goal X Y]
 
@@ -15,7 +18,6 @@ Ohne gültiges Ziel zieht der Node keine Pfade und nimmt die alten aus RViz: kei
 """
 
 import argparse
-import os
 import time
 
 import numpy as np
@@ -24,7 +26,7 @@ from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Point
 from visualization_msgs.msg import Marker, MarkerArray
 
-from fm_collect import REPO, VEHICLE_FRAME, Collector
+from fm_collect import DEFAULT_MODEL, VEHICLE_FRAME, Collector
 from fm_netz_test import load_model_module
 
 
@@ -93,7 +95,7 @@ class PfadeNode(Collector):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--model", default=os.path.join(REPO, "FMModell", "dummy_untrained"), help="Modellordner")
+    p.add_argument("--model", default=DEFAULT_MODEL, help="Modellordner (Standard: 08_mix_v2_512x4)")
     p.add_argument("--k", type=int, default=10, help="Pfade pro Scan")
     p.add_argument("--goal", type=float, nargs=2, default=None, metavar=("X", "Y"),
                    help="festes Ziel in m im Fahrzeugframe. Ohne: Ziel von /fm_goal")

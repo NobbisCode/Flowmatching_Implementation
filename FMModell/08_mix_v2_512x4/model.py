@@ -81,7 +81,7 @@ def source_sample(cfg, k, generator=None):
 
 
 @torch.no_grad()
-def ziehen(model, cfg, lidar, cond, k=10, seed=0):
+def ziehen(model, cfg, lidar, cond, k=1, seed=0):
     """k Wege ziehen: x_0 in ode_steps Euler-Schritten nach x_1 bringen, mal traj_scale.
     Rückgabe: numpy [k, 20, 2] in m im Fahrzeugframe (x vorne, y links), Start (0, 0) nicht enthalten."""
     g = torch.Generator().manual_seed(int(seed))
