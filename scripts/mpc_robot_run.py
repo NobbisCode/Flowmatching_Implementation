@@ -1,782 +1,601 @@
 #!/usr/bin/env python3
 """
-=====================================================================
-mpc_robot_run.py  –  MPC-Regler auf dem ECHTEN Scout Mini mit ROS1 /odom und /map
-=====================================================================
+mpc_robot_run.py
+Echter MPC-Path-Follower für AgileX Scout Mini / ROS 2.
 
-LÄUFT AUF: dem Roboter (ccps@scoutmini).
-BRAUCHT:   mpc_simulation.py im selben Ordner, numpy und scipy.
-           Für echte Fahrt: ROS1 mit /odom (nav_msgs/Odometry), /map
-           (nav_msgs/OccupancyGrid) und TF map -> base_link.
-           Für --viz zusätzlich RViz.
+Ausführung auf dem Scout Mini:
+    source /opt/ros/<deine_ros_distro>/setup.bash
+    python3 mpc_robot_run.py --go --viz --path s_curve
 
-AUFRUFE:
-    python3 mpc_robot_run.py                 # TROCKENTEST: Roboter bleibt stehen
-    python3 mpc_robot_run.py --viz           # Trockentest + RViz
-    python3 mpc_robot_run.py --check         # Vorzeichen-Test (fährt kurz!)
-    python3 mpc_robot_run.py --go            # echter Test: 3 m geradeaus, 0,3 m/s
-    python3 mpc_robot_run.py --go --viz      # echt fahren + RViz
-    python3 mpc_robot_run.py --go --path curve
-    python3 mpc_robot_run.py --go --path random --seed 7 --points 5
-
-RVIZ (mit --viz):
-    Terminal 1: roscore
-    Terminal 2: rviz
-    Terminal 3: python3 mpc_robot_run.py --viz
-    In RViz: Fixed Frame = odom
-        Add -> Path  -> /mpc/path   (Sollpfad)
-        Add -> Path  -> /mpc/trail  (gefahrener Weg)
-        Add -> Path  -> /mpc/pred   (MPC-Vorhersage)
-        Add -> Pose  -> /mpc/pose   (Roboterpose)
-        Add -> TF
-    Roboter und RViz auf verschiedenen Rechnern/VM:
-        export ROS_MASTER_URI=http://<IP-Roboter>:11311
-        export ROS_IP=<eigene IP>
-        (UTM: Netzwerk auf "Bridged" stellen)
-
-WIE FUNKTIONIERT ES?
-    1. /odom liefert Geschwindigkeit v und Drehrate w.
-    2. /map liefert den Karten-Frame; TF map -> base_link liefert die
-       SLAM-korrigierte Roboterpose im Kartenkoordinatensystem.
-    3. Der Sollpfad wird am Startpunkt des Roboters im Karten-Frame ausgerichtet.
-    4. Der MPC berechnet alle 0,1 s neue Werte für v und w und sendet sie
-       an den Roboter (Befehl wird alle 20 ms wiederholt).
-    5. Alles wird in logs/*.csv gespeichert.
-
-    HINWEIS: /map wird hier als Karten-/Frame-Quelle verwendet, nicht als
-    Hindernisplaner. Die Hindernisvermeidung muss bereits bei der gelieferten
-    Trajektorie berücksichtigt sein.
-
-SICHERHEIT (eingebaut):
-    - Ohne --go bewegt sich der Roboter NICHT (Trockentest in der Simulation).
-    - Vor dem echten Start musst du ENTER drücken.
-    - Strg+C stoppt sofort (Roboter bekommt mehrfach v=0, w=0).
-    - Abbruch bei Abweichung > 1 m vom Pfad, bei Zeitüberschreitung, bei Fehlern.
-    - Geschwindigkeit ist auf 1,0 m/s begrenzt.
-    - Der Regler erkennt KEINE Hindernisse. Fläche vorher freiräumen!
-    - Not-Aus / Fernbedienung immer in Reichweite halten.
+WICHTIG:
+- Dieses Programm enthält KEINE Robotersimulation.
+- Der Roboterzustand kommt aus /odom und TF (map -> base frame).
+- /map wird für die Karte und eine einfache Pfad-Kollisionsprüfung verwendet.
+- /scan wird für einen einfachen Front-Stop verwendet.
+- /cmd_vel erhält Twist(linear.x=v, angular.z=omega).
+- Der Scout-Treiber übernimmt die Umrechnung auf die Antriebe.
+- Dies ist kein zertifiziertes Sicherheitssystem und keine vollständige
+  Hindernisumfahrung. Bei Hindernis im Frontsektor wird nur gestoppt.
 """
 
+from __future__ import annotations
 
 import argparse
 import csv
+import math
 import os
 import sys
 import time
-import math
+from pathlib import Path as FilePath
 
 import numpy as np
 import rclpy
 
-from geometry_msgs.msg import PoseStamped, Twist, TransformStamped
-from nav_msgs.msg import Odometry, Path, OccupancyGrid
-
+from geometry_msgs.msg import PoseStamped, Twist
+from nav_msgs.msg import Odometry, OccupancyGrid, Path
+from sensor_msgs.msg import LaserScan
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile
-from rclpy.signals import SignalHandlerOptions
+from rclpy.qos import (
+    QoSProfile,
+    ReliabilityPolicy,
+    DurabilityPolicy,
+    qos_profile_sensor_data,
+)
 from rclpy.time import Time
+from tf2_ros import Buffer, TransformException, TransformListener
 
-from tf2_ros import (
-    Buffer,
-    TransformException,
-    TransformListener,
-    TransformBroadcaster
+from mpc_controller import (
+    MPCConfig,
+    MPCController,
+    differential_side_speeds,
+    load_path_csv,
+    make_path,
+    wrap_angle,
 )
 
-import mpc_simulation as sim
+
+# --------------------------- ROS node ---------------------------------
+
+class ScoutMPCNode(Node):
+    def __init__(self, args):
+        super().__init__("scout_mpc_path_follower")
+
+        self.args = args
+        self.odom_msg = None
+        self.map_msg = None
+        self.scan_msg = None
+        self.odom_rx = None
+        self.map_rx = None
+        self.scan_rx = None
+
+        self.cmd_pub = self.create_publisher(Twist, args.cmd_topic, 10)
+
+        self.odom_sub = self.create_subscription(
+            Odometry, args.odom_topic, self._odom_cb, 20
+        )
+
+        map_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.map_sub = self.create_subscription(
+            OccupancyGrid, args.map_topic, self._map_cb, map_qos
+        )
+
+        # Laut Scout-Mini-Cheat-Sheet ist /scan Best Effort.
+        self.scan_sub = self.create_subscription(
+            LaserScan, args.scan_topic, self._scan_cb, qos_profile_sensor_data
+        )
+
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+
+        self.base_frame = args.base_frame.strip()
+        self.map_frame = args.map_frame.strip() or "map"
+
+    def _odom_cb(self, msg):
+        self.odom_msg = msg
+        self.odom_rx = time.monotonic()
+        if not self.base_frame and msg.child_frame_id:
+            self.base_frame = msg.child_frame_id
+
+    def _map_cb(self, msg):
+        self.map_msg = msg
+        self.map_rx = time.monotonic()
+        if msg.header.frame_id:
+            self.map_frame = msg.header.frame_id
+
+    def _scan_cb(self, msg):
+        self.scan_msg = msg
+        self.scan_rx = time.monotonic()
+
+    def spin_some(self):
+        rclpy.spin_once(self, timeout_sec=0.0)
+
+    def wait_ready(self, timeout_sec=30.0):
+        print("\nWarte auf /odom, /map, /scan und TF ...")
+        print(f"  Odom: {self.args.odom_topic}")
+        print(f"  Map:  {self.args.map_topic}")
+        print(f"  Scan: {self.args.scan_topic}")
+        start = time.monotonic()
+        last_tf_error = None
+
+        while rclpy.ok() and time.monotonic() - start < timeout_sec:
+            rclpy.spin_once(self, timeout_sec=0.05)
+            if self.odom_msg is None or self.map_msg is None or self.scan_msg is None:
+                continue
+            if not self.base_frame:
+                continue
+            try:
+                tf = self.tf_buffer.lookup_transform(
+                    self.map_frame, self.base_frame, Time()
+                )
+                pose = self._pose_from_transform(tf)
+                print("\nROS-Daten verfügbar.")
+                print(f"  Fixed Frame: {self.map_frame}")
+                print(f"  Base Frame:  {self.base_frame}")
+                print(f"  Startpose:   x={pose[0]:.2f} m, "
+                      f"y={pose[1]:.2f} m, yaw={math.degrees(pose[2]):.1f} deg")
+                return pose
+            except TransformException as exc:
+                last_tf_error = exc
+
+        raise RuntimeError(
+            "ROS-Daten/TF nicht rechtzeitig verfügbar. "
+            f"Letzter TF-Fehler: {last_tf_error!r}"
+        )
+
+    @staticmethod
+    def _pose_from_transform(tf_msg):
+        t = tf_msg.transform.translation
+        q = tf_msg.transform.rotation
+        yaw = math.atan2(
+            2.0 * (q.w * q.z + q.x * q.y),
+            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+        )
+        return np.array([t.x, t.y, wrap_angle(yaw)], dtype=float)
+
+    def get_state(self):
+        now = time.monotonic()
+        if self.odom_msg is None or self.odom_rx is None:
+            raise RuntimeError("Noch keine Odometrie empfangen.")
+        age = now - self.odom_rx
+        if age > self.args.odom_timeout:
+            raise RuntimeError(f"Odometrie veraltet ({age:.2f} s).")
+
+        if self.map_msg is None or self.map_rx is None:
+            raise RuntimeError("Keine SLAM-Karte empfangen.")
+
+        try:
+            tf = self.tf_buffer.lookup_transform(
+                self.map_frame, self.base_frame, Time()
+            )
+        except TransformException as exc:
+            raise RuntimeError(f"TF map->base nicht verfügbar: {exc}") from exc
+
+        pose = self._pose_from_transform(tf)
+        twist = self.odom_msg.twist.twist
+        return pose, float(twist.linear.x), float(twist.angular.z)
+
+    def front_obstacle_distance(self):
+        if self.scan_msg is None or self.scan_rx is None:
+            raise RuntimeError("Noch keine LiDAR-Daten auf /scan empfangen.")
+        age = time.monotonic() - self.scan_rx
+        if age > self.args.scan_timeout:
+            raise RuntimeError(f"LiDAR-Daten veraltet ({age:.2f} s).")
+
+        scan = self.scan_msg
+        ranges = np.asarray(scan.ranges, dtype=float)
+        angles = scan.angle_min + np.arange(len(ranges)) * scan.angle_increment
+        half_angle = math.radians(self.args.scan_front_angle_deg)
+        valid = (
+            (np.abs(angles) <= half_angle)
+            & np.isfinite(ranges)
+            & (ranges >= max(scan.range_min, 0.05))
+            & (ranges <= scan.range_max)
+        )
+        if not np.any(valid):
+            return float("inf")
+        return float(np.min(ranges[valid]))
+
+    def publish_cmd(self, v, omega):
+        msg = Twist()
+        msg.linear.x = float(v)
+        msg.angular.z = float(omega)
+        self.cmd_pub.publish(msg)
+
+    def path_has_occupied_cells(self, path, occupied_threshold=65,
+                                ignore_start_m=0.40):
+        """
+        Prüft die Mittellinie des Pfads gegen bekannte belegte /map-Zellen.
+        Unbekannte Zellen (-1) werden nicht als frei interpretiert.
+        Dies ersetzt keine vollständige Footprint-/Hindernisplanung.
+        """
+        grid = self.map_msg
+        info = grid.info
+        width, height = int(info.width), int(info.height)
+        if width <= 0 or height <= 0 or info.resolution <= 0:
+            raise RuntimeError("Ungültige OccupancyGrid-Metadaten.")
+
+        data = np.asarray(grid.data, dtype=np.int16).reshape(height, width)
+        origin = info.origin
+        q = origin.orientation
+        origin_yaw = math.atan2(
+            2.0 * (q.w * q.z + q.x * q.y),
+            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+        )
+        c, s = math.cos(origin_yaw), math.sin(origin_yaw)
+
+        ds = np.linalg.norm(np.diff(path, axis=0), axis=1)
+        arc = np.r_[0.0, np.cumsum(ds)]
+        for point, distance in zip(path, arc):
+            if distance < ignore_start_m:
+                continue
+            dx = point[0] - origin.position.x
+            dy = point[1] - origin.position.y
+            local_x = c * dx + s * dy
+            local_y = -s * dx + c * dy
+            ix = int(math.floor(local_x / info.resolution))
+            iy = int(math.floor(local_y / info.resolution))
+            if ix < 0 or iy < 0 or ix >= width or iy >= height:
+                continue  # außerhalb der bekannten Karte: nicht als frei bewerten
+            value = int(data[iy, ix])
+            if value >= occupied_threshold:
+                return False, (float(point[0]), float(point[1]), value)
+        return True, None
 
 
-TICK = 0.02            # Befehle werden alle 20 ms (50 Hz) gesendet
-CTRL_EVERY = 5         # alle 5 Ticks (= 0,1 s) rechnet der MPC neu
-MAX_SPEED_CAP = 1.0    # harte Obergrenze für --vmax [m/s]
-ABORT_DISTANCE = 1.0   # Abbruch, wenn weiter als 1 m vom Pfad [m]
+# --------------------------- RViz -------------------------------------
 
-
-# ---------------------------------------------------------------------
-# RViz-Visualisierung (ROS1)
-# ---------------------------------------------------------------------
-
-class RvizViz:
-    """ROS2-Visualisierung für RViz."""
-
-    def __init__(self, path, node, frame='odom'):
-
+class RvizPublisher:
+    def __init__(self, node, path, frame):
         self.node = node
         self.frame = frame
 
-        self.Path = Path
-        self.PoseStamped = PoseStamped
-
-        self.path_pub = node.create_publisher(
-            Path, '/mpc/path', 10
+        latched_path_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
-        self.trail_pub = node.create_publisher(
-            Path, '/mpc/trail', 10
+        self.reference_pub = node.create_publisher(
+            Path, "/mpc/path", latched_path_qos
         )
-        self.pred_pub = node.create_publisher(
-            Path, '/mpc/pred', 10
-        )
-        self.pose_pub = node.create_publisher(
-            PoseStamped, '/mpc/pose', 10
-        )
-
-        self.br = TransformBroadcaster(node)
-
-        ref = Path()
-        ref.header.frame_id = frame
-        ref.header.stamp = node.get_clock().now().to_msg()
-
-        ref.poses = [
-            self._pose(x, y, 0.0)
-            for x, y in path[:, :2]
-        ]
-
-        self.path_pub.publish(ref)
+        self.trail_pub = node.create_publisher(Path, "/mpc/trail", 10)
+        self.pred_pub = node.create_publisher(Path, "/mpc/pred", 10)
+        self.pose_pub = node.create_publisher(PoseStamped, "/mpc/pose", 10)
 
         self.trail = Path()
         self.trail.header.frame_id = frame
 
-    def _pose(self, x, y, th):
+        self.publish_reference(path)
 
-        m = self.PoseStamped()
-        m.header.frame_id = self.frame
-        m.header.stamp = self.node.get_clock().now().to_msg()
-
-        m.pose.position.x = float(x)
-        m.pose.position.y = float(y)
-
-        # Yaw -> Quaternion
-        m.pose.orientation.x = 0.0
-        m.pose.orientation.y = 0.0
-        m.pose.orientation.z = float(np.sin(th / 2.0))
-        m.pose.orientation.w = float(np.cos(th / 2.0))
-
-        return m
-
-    def publish_tf(self, pose):
-
-        msg = TransformStamped()
-
-        msg.header.stamp = self.node.get_clock().now().to_msg()
+    def _pose_msg(self, x, y, yaw, stamp):
+        msg = PoseStamped()
         msg.header.frame_id = self.frame
-        msg.child_frame_id = 'base_link'
+        msg.header.stamp = stamp
+        msg.pose.position.x = float(x)
+        msg.pose.position.y = float(y)
+        msg.pose.position.z = 0.03
+        msg.pose.orientation.z = math.sin(float(yaw) / 2.0)
+        msg.pose.orientation.w = math.cos(float(yaw) / 2.0)
+        return msg
 
-        msg.transform.translation.x = float(pose[0])
-        msg.transform.translation.y = float(pose[1])
-        msg.transform.translation.z = 0.0
+    def publish_reference(self, path):
+        msg = Path()
+        msg.header.frame_id = self.frame
+        msg.header.stamp = self.node.get_clock().now().to_msg()
+        msg.poses = [
+            self._pose_msg(x, y, 0.0, msg.header.stamp) for x, y in path
+        ]
+        self.reference_pub.publish(msg)
 
-        msg.transform.rotation.x = 0.0
-        msg.transform.rotation.y = 0.0
-        msg.transform.rotation.z = float(np.sin(pose[2] / 2.0))
-        msg.transform.rotation.w = float(np.cos(pose[2] / 2.0))
+    def publish_state(self, pose, prediction):
+        stamp = self.node.get_clock().now().to_msg()
+        current = self._pose_msg(pose[0], pose[1], pose[2], stamp)
+        self.pose_pub.publish(current)
 
-        self.br.sendTransform(msg)
-
-    def publish_state(self, pose, pred=None):
-
-        p = self._pose(pose[0], pose[1], pose[2])
-        self.pose_pub.publish(p)
-
-        self.trail.header.stamp = p.header.stamp
-        self.trail.poses.append(p)
+        self.trail.header.stamp = stamp
+        self.trail.poses.append(current)
+        if len(self.trail.poses) > 5000:
+            self.trail.poses = self.trail.poses[-5000:]
         self.trail_pub.publish(self.trail)
 
-        if pred is not None:
-            try:
-                arr = np.asarray(pred, float)
-
-                if arr.ndim == 2 and arr.shape[1] >= 2:
-                    msg = self.Path()
-                    msg.header.frame_id = self.frame
-                    msg.header.stamp = p.header.stamp
-
-                    msg.poses = [
-                        self._pose(r[0], r[1], 0.0)
-                        for r in arr
-                    ]
-
-                    self.pred_pub.publish(msg)
-
-            except Exception:
-                pass
-
-
-# ---------------------------------------------------------------------
-# Roboter-Anbindung
-# ---------------------------------------------------------------------
-class RealRobot:
-    """Echter Scout Mini über CAN (pyagxrobots, wie in scout_control.py)."""
-
-    def __init__(self):
-        import pyagxrobots 
-        self.base = pyagxrobots.pysdkugv.ScoutMiniBase()
-        self.base.EnableCAN()
-
-    def info(self):
-        """Akkuspannung, Modus, Fehlercode (nur zur Anzeige)."""
-        out = {}
-        for name, fn in (('Akku [V]', 'GetBatteryVoltage'),
-                         ('Steuermodus', 'GetControlMode'),
-                         ('Fehlercode', 'GetErrorCode')):
-            try:
-                out[name] = getattr(self.base, fn)()
-            except Exception as exc:          # nicht kritisch
-                out[name] = f'? ({exc})'
-        return out
-
-    def read(self):
-        """Gemessene (v [m/s], w [rad/s]) vom Roboter."""
-        return (float(self.base.GetLinearVelocity()),
-                float(self.base.GetAngularVelocity()))
-
-    def send(self, v, w):
-        self.base.SetMotionCommand(linear_vel=float(v), angular_vel=float(w))
-
-
-class DryRobot:
-    """Trockentest: simulierter Roboter, es wird NICHTS an die Hardware gesendet."""
-
-    def __init__(self):
-        cfg = sim.SimConfig(dt=TICK)
-        self.sim = sim.SimulatedRobot(np.zeros(3), cfg)
-
-    def info(self):
-        return {'Modus': 'TROCKENTEST (Simulation, Roboter bleibt stehen)'}
-
-    def read(self):
-        return self.sim.v, self.sim.w
-
-    def send(self, v, w):
-        self.sim.step(v, w)
-
-
-# ---------------------------------------------------------------------
-# ROS-Lokalisierung: /odom + /map + TF
-# ---------------------------------------------------------------------
-
-class RosLocalization(Node):
-    """
-    ROS2-Lokalisierung:
-    - /odom: Geschwindigkeit
-    - /map: Karten-Frame
-    - TF2: map -> base_link
-    """
-
-    def __init__(self, odom_topic='/odom', map_topic='/map',
-                 base_frame=''):
-
-        if not rclpy.ok():
-            rclpy.init()
-
-        super().__init__('mpc_robot_run')
-
-        self.odom_msg = None
-        self.map_msg = None
-        self.base_frame_override = base_frame.strip()
-
-        # TF2
-        self.tf_buffer = Buffer()
-        self.tf_listener = TransformListener(
-            self.tf_buffer, self
-        )
-
-        # Subscriber für Odometrie
-        self.odom_sub = self.create_subscription(
-            Odometry,
-            odom_topic,
-            self._odom_callback,
-            10
-        )
-
-        # Subscriber für Karte
-        map_qos = QoSProfile(
-            depth=1,
-            durability=DurabilityPolicy.TRANSIENT_LOCAL
-        )
-
-        self.map_sub = self.create_subscription(
-            OccupancyGrid,
-            map_topic,
-            self._map_callback,
-            map_qos
-        )
-
-        self.odom_topic = odom_topic
-        self.map_topic = map_topic
-        self._start_pose_map = None
-
-    def _odom_callback(self, msg):
-        self.odom_msg = msg
-
-    def _map_callback(self, msg):
-        self.map_msg = msg
-
-    @property
-    def map_frame(self):
-        if self.map_msg is None or not self.map_msg.header.frame_id:
-            return 'map'
-        return self.map_msg.header.frame_id
-
-    @property
-    def base_frame(self):
-        if self.base_frame_override:
-            return self.base_frame_override
-
-        if self.odom_msg is not None and self.odom_msg.child_frame_id:
-            return self.odom_msg.child_frame_id
-
-        return 'base_link'
-
-    def _lookup_map_pose(self):
-
-        if self.odom_msg is None:
-            raise RuntimeError(
-                f'Noch keine Nachricht auf {self.odom_topic}.'
+        pred = Path()
+        pred.header.frame_id = self.frame
+        pred.header.stamp = stamp
+        for state in np.asarray(prediction):
+            pred.poses.append(
+                self._pose_msg(state[0], state[1], state[2], stamp)
             )
-
-        if self.map_msg is None:
-            raise RuntimeError(
-                f'Noch keine Nachricht auf {self.map_topic}.'
-            )
-
-        transform = self.tf_buffer.lookup_transform(
-            self.map_frame,
-            self.base_frame,
-            Time()
-        )
-
-        trans = transform.transform.translation
-        quat = transform.transform.rotation
-
-        # Quaternion -> Yaw
-        yaw = np.arctan2(
-            2.0 * (quat.w * quat.z + quat.x * quat.y),
-            1.0 - 2.0 * (quat.y**2 + quat.z**2)
-        )
-
-        return np.array([
-            trans.x,
-            trans.y,
-            sim.wrap_angle(yaw)
-        ], dtype=float)
-
-    def wait_until_ready(self, timeout=30.0):
-
-        print(
-            f'Warte auf {self.odom_topic}, {self.map_topic} '
-            f'und TF {self.map_frame} -> {self.base_frame} ...'
-        )
-
-        start = time.monotonic()
-        last_error = None
-
-        while time.monotonic() - start < timeout and rclpy.ok():
-
-            rclpy.spin_once(self, timeout_sec=0.1)
-
-            if self.odom_msg is not None and self.map_msg is not None:
-                try:
-                    pose = self._lookup_map_pose()
-                    self._start_pose_map = pose.copy()
-
-                    print(
-                        f'ROS2-Lokalisierung bereit: '
-                        f'Frame={self.map_frame}, '
-                        f'Start=({pose[0]:.2f}, {pose[1]:.2f}, '
-                        f'{np.degrees(pose[2]):.1f}°)'
-                    )
-                    return
-
-                except TransformException as exc:
-                    last_error = exc
-
-        raise RuntimeError(
-            f'ROS2-Lokalisierung nicht bereit nach {timeout:.0f} s. '
-            f'Letzter TF-/Topic-Fehler: {last_error!r}'
-        )
-
-    def get_state(self):
-
-        if self.odom_msg is None or self.map_msg is None:
-            raise RuntimeError(
-                'Odometrie- oder Karten-Nachricht fehlt.'
-            )
-
-        stamp = Time.from_msg(self.odom_msg.header.stamp)
-
-        if stamp.nanoseconds > 0:
-            age = (self.get_clock().now() - stamp).nanoseconds / 1e9
-
-            if age > 1.0:
-                raise RuntimeError(
-                    f'{self.odom_topic} ist veraltet ({age:.2f} s alt).'
-                )
-
-        pose = self._lookup_map_pose()
-
-        twist = self.odom_msg.twist.twist
-        v_meas = float(twist.linear.x)
-        w_meas = float(twist.angular.z)
-
-        return pose, v_meas, w_meas
-
-    def transform_path_to_map(self, path_local):
-
-        if self._start_pose_map is None:
-            raise RuntimeError(
-                'Startpose wurde noch nicht initialisiert.'
-            )
-
-        path_local = np.asarray(path_local, dtype=float)
-
-        x0, y0, theta0 = self._start_pose_map
-
-        c, s = np.cos(theta0), np.sin(theta0)
-        rot = np.array([[c, -s], [s, c]])
-
-        path_map = path_local.copy()
-        path_map[:, :2] = path_local[:, :2] @ rot.T
-        path_map[:, 0] += x0
-        path_map[:, 1] += y0
-
-        return path_map
+        self.pred_pub.publish(pred)
 
 
-# ---------------------------------------------------------------------
-# Pfad
-# ---------------------------------------------------------------------
-def align_path(path):
-    """Pfad so drehen/verschieben, dass er bei (0, 0) beginnt und anfangs in
-    +x-Richtung zeigt (= Startpose des Roboters)."""
-    path = np.asarray(path, float)
-    d = path[1] - path[0]                  # Richtung des ersten Wegstücks
-    a = -np.arctan2(d[1], d[0])
-    rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
-    return (path - path[0]) @ rot.T
+# --------------------------- Path setup -------------------------------
+
+def transform_local_path_to_map(path_local, start_pose):
+    x0, y0, yaw0 = start_pose
+    c, s = math.cos(yaw0), math.sin(yaw0)
+    rotation = np.array([[c, -s], [s, c]])
+    result = np.asarray(path_local, dtype=float).copy()
+    result[:, :2] = result[:, :2] @ rotation.T
+    result[:, 0] += x0
+    result[:, 1] += y0
+    return result
 
 
-def build_path(args):
-    if args.path == 'straight':
-        return sim.resample(np.array([[0.0, 0.0], [args.length, 0.0]]), 0.05) 
-    if args.path == 'curve':
-        # Ausweichbogen: 4 m lang, geht 1 m nach links und kommt zurück
-        x = np.linspace(0.0, 4.0, 240)
-        return sim.resample(np.column_stack(
-            (x, 0.5 * (1.0 - np.cos(2.0 * np.pi * x / 4.0)))), 0.05)
-    else:
-        path = sim.make_path(args.path, amp=args.amp, wave=args.wave,
-                             length=args.length, seed=args.seed,
-                             n_points=args.points, max_turn=args.max_turn)
-    return align_path(path)
+def build_cli():
+    p = argparse.ArgumentParser(
+        description="Echter MPC Path Follower für AgileX Scout Mini (ROS 2)"
+    )
+    p.add_argument("--go", action="store_true",
+                   help="Echten Roboter nach Sicherheitsbestätigung steuern")
+    p.add_argument("--viz", action="store_true",
+                   help="MPC-Topics für RViz2 veröffentlichen")
+
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--csv", help="CSV mit x,y-Wegpunkten")
+    source.add_argument("--path", choices=["straight", "curve", "s_curve", "slalom"],
+                        default="straight", help="Generierter Pfad")
+
+    p.add_argument("--path-frame", choices=["start", "map"], default="start",
+                   help="'start': lokal ab Startpose; 'map': CSV-Koordinaten direkt in map")
+    p.add_argument("--length", type=float, default=4.0, help="Pfadlänge [m]")
+    p.add_argument("--amplitude", type=float, default=0.50, help="Kurvenamplitude [m]")
+    p.add_argument("--wave", type=float, default=4.0, help="Wellenlänge [m]")
+    p.add_argument("--smooth-csv", action="store_true")
+
+    p.add_argument("--vmax", type=float, default=0.20, help="Max. Vorwärtsgeschwindigkeit [m/s]")
+    p.add_argument("--wmax", type=float, default=0.45, help="Max. Drehgeschwindigkeit [rad/s]")
+    p.add_argument("--track-width", type=float, default=0.0,
+                   help="Effektive Spurweite [m], nur für Diagnose von v_left/v_right; 0=aus")
+    p.add_argument("--goal-tolerance", type=float, default=0.12)
+    p.add_argument("--obstacle-stop", type=float, default=0.45,
+                   help="Stop-Abstand im vorderen LiDAR-Sektor [m]")
+    p.add_argument("--scan-front-angle-deg", type=float, default=35.0)
+    p.add_argument("--scan-timeout", type=float, default=0.70)
+    p.add_argument("--odom-timeout", type=float, default=0.50)
+    p.add_argument("--map-timeout", type=float, default=5.0)
+
+    p.add_argument("--cmd-topic", default="/cmd_vel")
+    p.add_argument("--odom-topic", default="/odom")
+    p.add_argument("--map-topic", default="/map")
+    p.add_argument("--scan-topic", default="/scan")
+    p.add_argument("--map-frame", default="map")
+    p.add_argument("--base-frame", default="")
+
+    p.add_argument("--control-dt", type=float, default=0.10)
+    p.add_argument("--mpc-dt", type=float, default=0.15)
+    p.add_argument("--horizon", type=int, default=12)
+    p.add_argument("--latency", type=float, default=0.0)
+    p.add_argument("--logdir", default="mpc_logs")
+    p.add_argument("--ready-timeout", type=float, default=30.0)
+    return p
 
 
-# ---------------------------------------------------------------------
-# Hilfsfunktionen
-# ---------------------------------------------------------------------
-def stop_robot(robot, repeats=15):
-    """Mehrfach Stopp senden (sicher ist sicher)."""
+# --------------------------- Main -------------------------------------
+
+def send_stop(node, repeats=15):
+    print("\nSende Nullgeschwindigkeit ...")
     for _ in range(repeats):
         try:
-            robot.send(0.0, 0.0)
+            node.publish_cmd(0.0, 0.0)
+            rclpy.spin_once(node, timeout_sec=0.0)
         except Exception as exc:
-            print(f'  (Stopp-Befehl fehlgeschlagen: {exc})')
+            print(f"Warnung beim Stoppen: {exc}")
             break
-        time.sleep(TICK)
+        time.sleep(0.05)
+    print("Stopp-Befehle gesendet.")
 
 
-def confirm(text):
-    print(text)
-    try:
-        input('>>> ENTER = starten, Strg+C = abbrechen ')
-    except (KeyboardInterrupt, EOFError):
-        print('\nAbgebrochen.')
-        sys.exit(0)
-
-
-def run_check(robot, real):
-    """Vorzeichen-Test: kurz vorwärts, dann nach LINKS drehen (gegen den
-    Uhrzeigersinn). So siehst du, ob v und w richtig herum angekommen."""
-    steps = [('vorwärts 0,15 m/s', 0.15, 0.0, 1.5),
-             ('Pause', 0.0, 0.0, 0.7),
-             ('Drehung nach LINKS, 0,3 rad/s', 0.0, 0.3, 2.0),
-             ('Pause', 0.0, 0.0, 0.5)]
-    if real:
-        confirm('\nVORZEICHEN-TEST: Roboter fährt ca. 0,2 m vorwärts und dreht sich\n'
-                'dann ca. 35 Grad nach LINKS (gegen den Uhrzeigersinn).\n'
-                'Fläche frei? Not-Aus in der Hand?')
-    try:
-        for label, v, w, dur in steps:
-            print(f'-> {label}')
-            t0 = time.monotonic()
-            next_t = t0
-            last_print = 0.0
-            while time.monotonic() - t0 < dur:
-                robot.send(v, w)
-                now = time.monotonic() - t0
-                if now - last_print >= 0.5:
-                    mv, mw = robot.read()
-                    print(f'   gemessen: v = {mv:+.2f} m/s, w = {mw:+.2f} rad/s')
-                    last_print = now
-                next_t += TICK
-                time.sleep(max(0.0, next_t - time.monotonic()))
-    finally:
-        stop_robot(robot)
-    print('\nRichtig, wenn: Roboter fuhr VORWÄRTS, drehte sich nach LINKS und die\n'
-          'gemessenen Werte positiv waren (v > 0 beim Fahren, w > 0 beim Drehen).\n'
-          'Sonst NICHT mit --go weitermachen, sondern Vorzeichen prüfen!')
-
-
-# ---------------------------------------------------------------------
-# Hauptprogramm
-# ---------------------------------------------------------------------
 def main():
-    p = argparse.ArgumentParser(description='MPC auf dem echten Scout Mini')
-    p.add_argument('--go', action='store_true',
-                   help='ECHT fahren (ohne --go: Trockentest ohne Bewegung)')
-    p.add_argument('--check', action='store_true',
-                   help='Vorzeichen-Test (fährt kurz, mit --go oder im Trockentest)')
-    p.add_argument('--viz', action='store_true',
-                   help='RViz-Visualisierung (ROS2)')
-    p.add_argument('--frame', default='',
-                   help='RViz Fixed Frame (Standard: automatisch /map bei ROS)')
-    p.add_argument('--odom-topic', default='/odom',
-                   help='ROS-Odometrie-Topic')
-    p.add_argument('--map-topic', default='/map',
-                   help='ROS-Karten-Topic')
-    p.add_argument('--base-frame', default='',
-                   help='Optionaler TF-Roboterframe; Standard: child_frame_id aus /odom')
-    p.add_argument('--path', default='straight',
-                   help='straight (Standard), curve, random, sine, hairpin, ...')
-    p.add_argument('--length', type=float, default=3.0,
-                   help='Länge für straight / sine [m]')
-    p.add_argument('--seed', type=int, default=1)
-    p.add_argument('--points', type=int, default=5,
-                   help='random: Wegpunkte (5 = ca. 6 m Weg)')
-    p.add_argument('--max-turn', type=float, default=60.0)
-    p.add_argument('--amp', type=float, default=0.5)
-    p.add_argument('--wave', type=float, default=4.0)
-    p.add_argument('--vmax', type=float, default=0.3,
-                   help='max. Geschwindigkeit [m/s] (Standard 0,3; max. 1,0)')
-    p.add_argument('--wmax', type=float, default=0.6,
-                   help='max. Drehrate [rad/s]')
-    p.add_argument('--latency', type=float, default=0.1,
-                   help='geschätzte Totzeit [s]')
-    p.add_argument('--fast', action='store_true',
-                   help='nur Trockentest: ohne Wartezeit rechnen')
-    p.add_argument('--logdir', default='logs')
-    args = p.parse_args()
+    args = build_cli().parse_args()
 
-    if args.vmax > MAX_SPEED_CAP or args.vmax <= 0:
-        sys.exit(f'--vmax muss zwischen 0 und {MAX_SPEED_CAP} m/s liegen.')
+    if not args.go:
+        raise SystemExit(
+            "Kein Simulationsmodus vorhanden. "
+            "Für den echten Roboter muss --go angegeben werden."
+        )
+    if not (0.0 < args.vmax <= 0.30):
+        raise SystemExit("--vmax muss für die erste reale Inbetriebnahme in (0, 0.30] liegen.")
+    if not (0.0 < args.wmax <= 0.60):
+        raise SystemExit("--wmax muss für die erste reale Inbetriebnahme in (0, 0.60] liegen.")
+    if args.obstacle_stop <= 0.0:
+        raise SystemExit("--obstacle-stop muss positiv sein.")
+    if args.track_width < 0.0:
+        raise SystemExit("--track-width darf nicht negativ sein.")
 
-    real = args.go
-    robot = RealRobot() if real else DryRobot()
-
-    # Bei echter Fahrt ausschließlich ROS-Lokalisierung verwenden.
-    # Der Trockentest bleibt unabhängig von ROS und nutzt die Simulation.
-    localization = None
-    if real:
-        try:
-            localization = RosLocalization(
-                odom_topic=args.odom_topic,
-                map_topic=args.map_topic,
-                base_frame=args.base_frame)
-            localization.wait_until_ready(timeout=30.0)
-        except Exception as exc:
-            stop_robot(robot)
-            sys.exit(f'ABBRUCH: ROS-Lokalisierung nicht verfügbar: {exc!r}')
-        # ROS2-Node für die Visualisierung
-    ros_node = localization
-
-    if args.viz and ros_node is None:
-        if not rclpy.ok():
-            rclpy.init()
-        ros_node = Node('mpc_robot_run_viz')
-    print('=' * 60)
-    for k, v in robot.info().items():
-        print(f'{k}: {v}')
-    print('=' * 60)
-
-    if args.check:
-        run_check(robot, real)
-        return
-
-    # --- Pfad und Regler ---
-    path = build_path(args)              # zunächst lokaler Pfad ab (0,0)
-    if localization is not None:
-        path = localization.transform_path_to_map(path)
-        print(f'Sollpfad wurde in Karten-Frame "{localization.map_frame}" '
-              f'transformiert.')
-    cfg = sim.MPCConfig(max_v=args.vmax, max_w=args.wmax, latency=args.latency)
-    # vorsichtige Werte für den ersten Test auf echter Hardware:
-    cfg.max_acc = cfg.max_dec = 0.3        # sanft beschleunigen/bremsen [m/s²]
-    cfg.max_lat_acc = 0.3                  # kleine Querbeschleunigung [m/s²]
-    cfg.acc_limit_v = 0.5                  # Befehlsänderung max. 0,5 m/s²
-    cfg.acc_limit_w = 1.5                  # und 1,5 rad/s²
-    ctrl = sim.MPCController(cfg)
-    ctrl.set_path(path)
-    length = ctrl.s[-1]
-    max_time = length / 0.08 + 20.0
-
-    print(f'Pfad "{args.path}": Länge {length:.1f} m')
-    print(f'Platzbedarf (Startpose = Ursprung, Blick nach +x):')
-    print(f'   x von {path[:, 0].min():+.1f} bis {path[:, 0].max():+.1f} m (vorn)')
-    print(f'   y von {path[:, 1].min():+.1f} bis {path[:, 1].max():+.1f} m '
-          f'(+ = links)  plus ca. 0,5 m Sicherheitsabstand')
-    print(f'Max. Geschwindigkeit {args.vmax} m/s, max. Drehrate {args.wmax} rad/s')
-
-    # --- RViz ---
-    viz = None
-    if args.viz:
-        try:
-            viz_frame = (args.frame or localization.map_frame
-                         if localization is not None else (args.frame or 'odom'))
-            viz = RvizViz(path, node=ros_node, frame=viz_frame)
-            print(f'RViz-Visualisierung aktiv (Fixed Frame = {viz_frame}).')
-        except Exception as exc:
-            print(f'WARNUNG: RViz-Visualisierung nicht möglich ({exc!r}).\n'
-                  f'         Läuft roscore? Ist ROS1 installiert? Weiter ohne RViz.')
-            viz = None
-
-    if real:
-        confirm('\nACHTUNG: Der Roboter fährt jetzt WIRKLICH. Fläche frei? '
-                'Not-Aus in Reichweite?')
+    if args.csv:
+        path_input = load_path_csv(args.csv, smooth=args.smooth_csv)
+        print(f"CSV-Pfad geladen: {args.csv} ({len(path_input)} Punkte)")
     else:
-        print('\n(TROCKENTEST – es wird nichts an den Roboter gesendet.)')
+        path_input = make_path(
+            args.path, length=args.length,
+            amplitude=args.amplitude, wave=args.wave
+        )
+        print(f"Pfad erzeugt: {args.path} ({len(path_input)} Punkte)")
 
-    # --- Logdateien ---
-    os.makedirs(args.logdir, exist_ok=True)
-    stamp = time.strftime('%Y%m%d_%H%M%S')
-    tag = 'robot' if real else 'dry'
-    log_path = os.path.join(args.logdir, f'run_{tag}_{stamp}.csv')
-    np.savetxt(log_path.replace('.csv', '_path.csv'), path, delimiter=',',
-               header='x,y', comments='')
-    logfile = open(log_path, 'w', newline='')
-    writer = csv.writer(logfile)
-    writer.writerow(['t', 'x', 'y', 'theta', 'v_meas', 'w_meas', 'v_cmd',
-                     'w_cmd', 'cross_track', 'remaining', 'solve_ms'])
+    cfg = MPCConfig(
+        control_dt=args.control_dt,
+        dt=args.mpc_dt,
+        horizon=args.horizon,
+        max_v=args.vmax,
+        max_w=args.wmax,
+        latency=args.latency,
+        goal_tolerance=args.goal_tolerance,
+    )
+    controller = MPCController(cfg)
+    node = None
+    logfile = None
+    robot_started = False
+    reason = "Unbekannter Abbruch"
 
-    # --- Regelschleife ---
-    pose = np.zeros(3)                    # x, y, theta (Koppelnavigation)
-    cmd = np.zeros(2)
-    errs, solves = [], []
-    reason = '?'
-    t_start = time.monotonic()
-    last = t_start
-    next_t = t_start
-    last_status = 0.0
-    tick = 0
     try:
-        while True:
-            # ROS2-Nachrichten verarbeiten
-            if ros_node is not None:
-                rclpy.spin_once(ros_node, timeout_sec=0.0)
+        rclpy.init()
+        node = ScoutMPCNode(args)
+        start_pose = node.wait_ready(args.ready_timeout)
+
+        if args.path_frame == "start":
+            path_map = transform_local_path_to_map(path_input, start_pose)
+        else:
+            path_map = np.asarray(path_input, dtype=float)
+
+        controller.set_path(path_map)
+
+        clear, hit = node.path_has_occupied_cells(path_map)
+        if not clear:
+            x, y, value = hit
+            raise RuntimeError(
+                f"Pfadprüfung: belegte /map-Zelle bei x={x:.2f}, y={y:.2f} "
+                f"(Occupancy={value}). Anderen Pfad wählen."
+            )
+
+        print("\n--- Fahrkonfiguration ---")
+        print(f"Frame:              {node.map_frame}")
+        print(f"Pfad-Frame:         {args.path_frame}")
+        print(f"Pfadlänge:          {controller.s[-1]:.2f} m")
+        print(f"Pfad-X:             {path_map[:,0].min():.2f} bis {path_map[:,0].max():.2f} m")
+        print(f"Pfad-Y:             {path_map[:,1].min():.2f} bis {path_map[:,1].max():.2f} m")
+        print(f"Max. v:             {args.vmax:.2f} m/s")
+        print(f"Max. omega:         {args.wmax:.2f} rad/s")
+        print(f"LiDAR Front-Stop:   {args.obstacle_stop:.2f} m")
+        print("Pfadprüfung:        keine belegte Karten-Zelle auf der Mittellinie gefunden")
+        if args.track_width > 0.0:
+            print(f"Spurweite Diagnose: {args.track_width:.3f} m")
+        else:
+            print("Spurweite Diagnose: deaktiviert (effektive Spurweite noch nicht kalibriert)")
+        print("Hinweis: /cmd_vel wird NICHT in Radgeschwindigkeiten umgerechnet; "
+              "das übernimmt der Scout-Treiber.")
+
+        viz = RvizPublisher(node, path_map, node.map_frame) if args.viz else None
+
+        print("\nSICHERHEITSKONTROLLE:")
+        print("- Roboter steht auf freier, ebener Fläche.")
+        print("- Räder/Antriebe sind korrekt freigegeben; Not-Aus ist erreichbar.")
+        print("- Fahrbereich ist frei und durchgehend innerhalb der SLAM-Karte.")
+        print("- LiDAR zeigt nach vorne; Frontsektor ist korrekt ausgerichtet.")
+        print("- Ersttest mit 0.10 m/s und abgesperrtem Bereich durchführen.")
+        input("\nENTER = echten Scout Mini starten, Strg+C = abbrechen: ")
+
+        os.makedirs(args.logdir, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        log_path = os.path.join(args.logdir, f"mpc_robot_{stamp}.csv")
+        logfile = open(log_path, "w", newline="", encoding="utf-8")
+        writer = csv.writer(logfile)
+        writer.writerow([
+            "time_s", "x_map_m", "y_map_m", "yaw_rad",
+            "v_measured_mps", "omega_measured_radps",
+            "v_command_mps", "omega_command_radps",
+            "cross_track_m", "remaining_m", "solve_ms",
+            "front_scan_min_m", "solver_success",
+            "v_left_diagnostic_mps", "v_right_diagnostic_mps",
+        ])
+
+        robot_started = True
+        t_start = time.monotonic()
+        next_tick = t_start
+        last_status = t_start
+        tick = 0
+        print("\nMPC Path Following läuft. Strg+C = Stopp.")
+
+        while rclpy.ok():
+            node.spin_some()
             now = time.monotonic()
-            if real:                       # echter Roboter: echte Uhr
-                dt = now - last
-                t = now - t_start
-            else:                          # Trockentest: virtuelle Zeit,
-                dt = TICK                  # passend zur Simulation
-                t = tick * TICK
-            last = now
 
-            # 1. Pose und Geschwindigkeit lesen.
-            # Echtbetrieb: Pose aus SLAM-TF (map -> base), v/w aus /odom.
-            # Trockentest: Position wie bisher aus Simulationsgeschwindigkeiten.
-            if localization is not None:
-                pose, v_meas, w_meas = localization.get_state()
-            else:
-                v_meas, w_meas = robot.read()
-                th_mid = pose[2] + 0.5 * w_meas * dt
-                pose[0] += v_meas * np.cos(th_mid) * dt
-                pose[1] += v_meas * np.sin(th_mid) * dt
-                pose[2] = sim.wrap_angle(pose[2] + w_meas * dt)
+            # Jede Schleife prüft die Aktualität der Sensoren.
+            pose, v_meas, omega_meas = node.get_state()
+            front_min = node.front_obstacle_distance()
+            if front_min < args.obstacle_stop:
+                reason = (
+                    f"NOT-STOPP: Hindernis im Frontsektor bei {front_min:.2f} m"
+                )
+                break
 
-            # Im ROS-Lokalisierungsbetrieb existiert map -> base_link bereits.
-            # Deshalb keinen konkurrierenden TF-Transform publizieren.
-            if viz is not None and localization is None:
-                try:
-                    viz.publish_tf(pose)
-                except Exception:
-                    pass
-
-            # 2. alle 0,1 s: MPC rechnet neu
-            if tick % CTRL_EVERY == 0:
+            if tick % max(1, int(round(args.control_dt / 0.02))) == 0:
                 t0 = time.perf_counter()
-                control, _pred, _ref, remaining, _ok = ctrl.solve(pose)
+                command, prediction, reference, remaining, solver_ok = controller.solve(pose)
                 solve_ms = (time.perf_counter() - t0) * 1000.0
-                cte = sim.cross_track_error(path, pose[:2])
-                errs.append(cte)
-                solves.append(solve_ms)
+
+                if not solver_ok:
+                    reason = "ABBRUCH: MPC-Optimierer meldet keinen erfolgreichen Solve."
+                    break
+
+                goal_distance = float(np.linalg.norm(pose[:2] - path_map[-1]))
+                if goal_distance <= args.goal_tolerance:
+                    reason = f"Ziel erreicht (Abstand {goal_distance:.2f} m)"
+                    break
+
+                cross_track = float(np.min(
+                    np.linalg.norm(path_map - pose[:2], axis=1)
+                ))
+
+                # Optionale Differential-Kinematik nur zur Diagnose.
+                if args.track_width > 0.0:
+                    v_left, v_right = differential_side_speeds(
+                        command[0], command[1], args.track_width
+                    )
+                else:
+                    v_left, v_right = float("nan"), float("nan")
 
                 if viz is not None:
-                    try:
-                        viz.publish_state(pose, _pred)
-                    except Exception:
-                        pass
+                    viz.publish_state(pose, prediction)
 
-                if remaining < 0.1:
-                    reason = 'Ziel erreicht'
-                    break
-                if cte > ABORT_DISTANCE:
-                    reason = f'ABBRUCH: {cte:.2f} m vom Pfad entfernt'
-                    break
-                if t > max_time:
-                    reason = 'ABBRUCH: Zeitlimit'
-                    break
-                cmd = np.array(control)
-                writer.writerow([f'{t:.3f}', f'{pose[0]:.4f}', f'{pose[1]:.4f}',
-                                 f'{pose[2]:.4f}', f'{v_meas:.4f}', f'{w_meas:.4f}',
-                                 f'{cmd[0]:.4f}', f'{cmd[1]:.4f}', f'{cte:.4f}',
-                                 f'{remaining:.3f}', f'{solve_ms:.1f}'])
-                if t - last_status >= 1.0:
-                    last_status = t
-                    print(f't={t:5.1f}s  Pos=({pose[0]:+.2f},{pose[1]:+.2f})  '
-                          f'v={v_meas:.2f} w={w_meas:+.2f}  '
-                          f'Befehl v={cmd[0]:.2f} w={cmd[1]:+.2f}  '
-                          f'Fehler={100 * cte:.0f} cm  Rest={remaining:.1f} m')
+                writer.writerow([
+                    f"{now - t_start:.3f}",
+                    f"{pose[0]:.4f}", f"{pose[1]:.4f}", f"{pose[2]:.5f}",
+                    f"{v_meas:.4f}", f"{omega_meas:.4f}",
+                    f"{command[0]:.4f}", f"{command[1]:.4f}",
+                    f"{cross_track:.4f}", f"{remaining:.3f}",
+                    f"{solve_ms:.2f}", f"{front_min:.3f}", int(solver_ok),
+                    f"{v_left:.4f}", f"{v_right:.4f}",
+                ])
+                logfile.flush()
 
-            # 3. Befehl senden (alle 20 ms, auch zwischen den MPC-Rechnungen)
-            robot.send(cmd[0], cmd[1])
+                node.publish_cmd(command[0], command[1])
+
+                if now - last_status >= 1.0:
+                    last_status = now
+                    print(
+                        f"t={now-t_start:5.1f}s "
+                        f"pos=({pose[0]:+.2f},{pose[1]:+.2f}) "
+                        f"v={v_meas:.2f} w={omega_meas:+.2f} "
+                        f"cmd=({command[0]:.2f},{command[1]:+.2f}) "
+                        f"cte={cross_track*100:.0f}cm "
+                        f"rest={remaining:.2f}m scan={front_min:.2f}m"
+                    )
+
             tick += 1
-
-            next_t += TICK
-            delay = next_t - time.monotonic()
+            next_tick += 0.02
+            delay = next_tick - time.monotonic()
             if delay > 0:
-                if real or not args.fast:
-                    time.sleep(delay)
+                time.sleep(delay)
             else:
-                next_t = time.monotonic()     # hinterher: Takt neu aufsetzen
+                next_tick = time.monotonic()
+
+        if reason == "Unbekannter Abbruch":
+            reason = "ROS 2 wurde beendet"
+
     except KeyboardInterrupt:
-        reason = 'Abbruch durch Benutzer (Strg+C)'
+        reason = "Abbruch durch Benutzer (Strg+C)"
     except Exception as exc:
-        reason = f'ABBRUCH durch Fehler: {exc!r}'
+        reason = f"ABBRUCH: {exc}"
+        print(f"\n{reason}")
     finally:
-        print('\nSTOPP ...')
-        stop_robot(robot)
-        logfile.close()
+        if node is not None and rclpy.ok():
+            send_stop(node)
+        if logfile is not None:
+            logfile.close()
+        if robot_started:
+            print(f"\nFahrt beendet: {reason}")
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
-    print('=' * 60)
-    print(f'Ergebnis: {reason}')
-    if errs:
-        e = np.array(errs) * 100
-        print(f'Querabweichung laut Schätzung: Ø {e.mean():.1f} cm, max {e.max():.1f} cm')
-        print(f'Rechenzeit MPC: Ø {np.mean(solves):.1f} ms, max {np.max(solves):.1f} ms '
-              f'(Limit 100 ms)')
-    label_pose = 'ROS-Endpose' if localization is not None else 'Geschätzte Endposition'
-    print(f'{label_pose}: x={pose[0]:+.2f} m, y={pose[1]:+.2f} m, '
-          f'Winkel={np.degrees(pose[2]):+.0f} Grad')
-    print(f'Soll-Endpunkt:          x={path[-1, 0]:+.2f} m, y={path[-1, 1]:+.2f} m')
-    if not real:
-        true = robot.sim.state
-        print(f'(Trockentest) wahre Position in der Simulation: x={true[0]:+.2f} m, '
-              f'y={true[1]:+.2f} m  -> Differenz zur Schätzung '
-              f'{np.hypot(*(true[:2] - pose[:2])):.2f} m (Drift der Koppelnavigation)')
-    else:
-        print('TIPP: Messe jetzt mit dem Zollstock, wo der Roboter WIRKLICH steht, '
-              'und vergleiche mit dem Soll-Endpunkt.')
-    print(f'Log gespeichert: {log_path}')
+    print(f"\nErgebnis: {reason}")
+    if logfile is not None:
+        print(f"Log: {log_path}")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
