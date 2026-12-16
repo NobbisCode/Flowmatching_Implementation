@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# Telemetrie auf dem Entwicklungs-PC (WSL): RViz (Karte, Lidar, Roboter) und
-# Geschwindigkeitsplot (v und w aus /odom: letzte 10 s und gesamter Verlauf).
+# Telemetrie auf dem Entwicklungs-PC (WSL): ein Fenster, RViz.
+#   - Karte (blass), Lidar (rot), Roboter, Fahrspur, FM-Pfade
+#   - Ziel-Dashboard (telemetry/fm_dashboard.py) läuft im Hintergrund mit:
+#     p + Klick auf die Karte -> Popup "Als Ziel setzen" / "Punkt verwerfen"; Klick auf das blaue Ziel löscht es
+#
+# Sicherheit: Wird RViz geschlossen (oder hier Ctrl+C), beendet das Skript das Dashboard. Das nimmt das Ziel
+# zurück, und der Roboter rechnet keine neuen Pfade mehr.
 #
 # Voraussetzung: DDS vom Roboter kommt in WSL an (Firewall-Freigabe, SYSTEM.md 5.2).
 # Auf dem Roboter muss scoutlaunch laufen.
 #
-#   telemetry/open_rviz.sh            # RViz + Geschwindigkeitsplot
-#   telemetry/open_rviz.sh --no-plot  # nur RViz
+#   telemetry/open_rviz.sh           # RViz + Dashboard
+#   telemetry/open_rviz.sh --plot    # zusätzlich der alte Geschwindigkeitsplot mit Verlauf (eigenes Fenster)
 set -eo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
@@ -15,6 +20,18 @@ source /opt/ros/lyrical/setup.bash
 set -u
 # WSLg: Qt würde Wayland nehmen, RViz (Ogre) braucht aber X11, sonst Absturz
 export QT_QPA_PLATFORM=xcb
+# WSL (mirrored): über 127.0.0.1 kommen UDP-Pakete nur bis ~1400 Byte an. Fast DDS schickt zwischen Prozessen
+# auf dem PC aber größere, dann finden sich RViz und Dashboard nicht. Abhilfe: UDP nur über die echte
+# Netzwerkkarte (da kommen alle Größen an), lokal zusätzlich Shared Memory.
+# Details: docs/wsl_loopback_dds_2026-12-14.md
+PC_IP=$(ip -4 route get 192.168.2.90 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+if [[ -n "$PC_IP" ]]; then
+    export FASTDDS_DEFAULT_PROFILES_FILE=/tmp/fastdds_no_loopback_$USER.xml
+    sed "s/@PC_IP@/$PC_IP/" "$HERE/fastdds_no_loopback.xml" > "$FASTDDS_DEFAULT_PROFILES_FILE"
+    echo "==> Fast DDS: UDP nur über $PC_IP (nicht 127.0.0.1), lokal Shared Memory"
+else
+    echo "WARNUNG: keine Route zum Roboter, Fast DDS bleibt bei der Standardkonfiguration" >&2
+fi
 
 echo "==> Prüfe, ob die Roboter-Topics per DDS sichtbar sind ..."
 TOPICS=$(timeout 15 ros2 topic list --no-daemon 2>/dev/null || true)
@@ -28,11 +45,25 @@ MSG
     exit 1
 fi
 
-echo "==> Starte RViz ..."
-rviz2 -d "$HERE/scout.rviz" >/tmp/rviz_scout.log 2>&1 &
+PIDS=()
+cleanup() {
+    # Dashboard (und Plot) mit SIGINT beenden: das Dashboard sendet dann "kein Ziel"
+    for pid in "${PIDS[@]}"; do kill -INT "$pid" 2>/dev/null || true; done
+    wait "${PIDS[@]}" 2>/dev/null || true
+    echo "==> Telemetrie beendet, Ziel zurückgenommen."
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 
-if [[ "${1:-}" != "--no-plot" ]]; then
+echo "==> Starte Dashboard (ohne Fenster) ..."
+python3 "$HERE/fm_dashboard.py" >/tmp/fm_dashboard.log 2>&1 &
+PIDS+=($!)
+
+if [[ "${1:-}" == "--plot" ]]; then
     echo "==> Starte Geschwindigkeitsplot ..."
     python3 "$HERE/speed_plot.py" >/tmp/speed_plot_scout.log 2>&1 &
+    PIDS+=($!)
 fi
-echo "Logs: /tmp/rviz_scout.log, /tmp/speed_plot_scout.log"
+
+echo "==> Starte RViz. Schließen von RViz beendet alles. Logs: /tmp/rviz_scout.log, /tmp/fm_dashboard.log"
+rviz2 -d "$HERE/scout.rviz" >/tmp/rviz_scout.log 2>&1 || true

@@ -147,10 +147,15 @@ story += section("2  Drive the robot", [
 ], intro="Run from the repo folder in WSL while fmlaunch runs on the robot. Start slowly or "
          "with the wheels lifted. Ctrl+C always stops the robot.")
 
-story += section("3  RViz and live plots", [
-    ("RViz + speed plot", "WSL", "telemetry/open_rviz.sh",
-     "Checks the connection first. Speed plot keys: r reset, s save to logs/"),
-    ("Only RViz", "WSL", "telemetry/open_rviz.sh --no-plot"),
+story += section("3  RViz and FM paths", [
+    ("RViz + goal window", "WSL", "telemetry/open_rviz.sh",
+     "From the repo folder, not from telemetry/"),
+    ("Also the speed plot", "WSL", "telemetry/open_rviz.sh --plot",
+     "Keys: r reset, s save to logs/"),
+    ("FM paths (model 08), no driving", "Robot", f"cd {REPO_ROBOT} && ./fm_paths.sh",
+     "Needs fmlaunch. Options: --k 16, --goal 1.5 0.0, --model FMModell/<dir>"),
+    ("Set a goal", "RViz", "Publish Point (key p), click on the map",
+     "Popup: Enter = set goal. Click the blue point = delete"),
     ("RViz by hand", "WSL", "QT_QPA_PLATFORM=xcb rviz2 -d telemetry/scout.rviz"),
     ("Lidar points", "RViz", "LaserScan on /scan",
      "Reliability Policy = Best Effort (not /slam_toolbox/scan_visualization)"),

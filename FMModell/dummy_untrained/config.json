@@ -1,0 +1,18 @@
+{
+  "use_lidar": true,
+  "use_goal": true,
+  "use_speed": true,
+  "lidar_bins": 360,
+  "lidar_encoding": "inverse",
+  "goal_scale": 4.0,
+  "traj_scale": 2.0,
+  "lidar_hidden": 256,
+  "lidar_features": 128,
+  "time_emb": 64,
+  "hidden": 512,
+  "n_layers": 4,
+  "source": "noise",
+  "source_sigma": 0.25,
+  "seed": 0,
+  "ode_steps": 20
+}

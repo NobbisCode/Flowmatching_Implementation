@@ -15,7 +15,7 @@ Visualization Manager:
   Displays:
     - Class: rviz_default_plugins/Grid
       Name: Grid
-      Enabled: true
+      Enabled: false
       Reference Frame: map
       Cell Size: 1
       Plane Cell Count: 20
@@ -27,11 +27,11 @@ Visualization Manager:
       Normal Cell Count: 0
       Offset: {X: 0, Y: 0, Z: 0}
       Plane: XY
-      Value: true
+      Value: false
     - Class: rviz_default_plugins/Map
       Name: Occupancy Map
       Enabled: true
-      Alpha: 0.8
+      Alpha: 0.3
       Color Scheme: map
       Draw Behind: true
       Use Timestamp: false
@@ -54,13 +54,14 @@ Visualization Manager:
       Style: Points
       Size (Pixels): 4
       Size (m): 0.03
-      Color Transformer: Intensity
-      Use rainbow: true
+      Color Transformer: FlatColor
+      Color: 255; 0; 0
+      Use rainbow: false
       Autocompute Intensity Bounds: true
       Decay Time: 0
       Position Transformer: XYZ
-      Queue Size: 10
-      Selectable: true
+      Queue Size: 1
+      Selectable: false
       Alpha: 1
       Value: true
       Topic:
@@ -79,7 +80,7 @@ Visualization Manager:
     - Class: rviz_default_plugins/Odometry
       Name: Fahrspur (/odom)
       Enabled: true
-      Keep: 200
+      Keep: 30
       Position Tolerance: 0.05
       Angle Tolerance: 0.2
       Shape:
@@ -98,7 +99,7 @@ Visualization Manager:
         Depth: 5
         Durability Policy: Volatile
         History Policy: Keep Last
-        Reliability Policy: Reliable
+        Reliability Policy: Best Effort
     - Class: rviz_default_plugins/TF
       Name: TF
       Enabled: false
@@ -108,11 +109,32 @@ Visualization Manager:
       Marker Scale: 0.5
       Update Interval: 0
       Value: false
+    - Class: rviz_default_plugins/MarkerArray
+      Name: FM-Pfade
+      Enabled: true
+      Namespaces:
+        fm_paths: true
+        fm_goal_base: true
+      Topic:
+        Value: /fm_paths
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Value: true
+    - Class: rviz_default_plugins/InteractiveMarkers
+      Name: FM-Ziel
+      Enabled: true
+      Interactive Markers Namespace: /fm_goal_im
+      Show Axes: false
+      Show Descriptions: true
+      Show Visual Aids: false
+      Value: true
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
     Fixed Frame: map
-    Frame Rate: 30
+    Frame Rate: 15
   Name: root
   Tools:
     - Class: rviz_default_plugins/Interact
@@ -121,6 +143,10 @@ Visualization Manager:
     - Class: rviz_default_plugins/Select
     - Class: rviz_default_plugins/Measure
       Line color: 128; 128; 0
+    - Class: rviz_default_plugins/PublishPoint
+      Single click: true
+      Topic:
+        Value: /clicked_point
   Transformation:
     Current:
       Class: rviz_default_plugins/TF
