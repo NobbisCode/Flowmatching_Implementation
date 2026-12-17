@@ -66,7 +66,7 @@ RViz schließen beendet nur die Anzeige, der Roboter läuft weiter.
 | `fm_paths.sh` | Startet `collector/fm_pfade_node.py` auf dem Roboter (ROS sourcen, venv-Python). Siehe Schnellstart |
 | `collector/fm_pfade_node.py` | Collector-Paket → Netz (Standard: Modell 08) → K Pfade (Standard 1, `--k`) als Linien auf `/fm_paths` (RViz-Anzeige „FM-Pfade“). Sendet kein `/cmd_vel` |
 | `collector/fm_netz_test.py` | Gibt Collector-Pakete live ans Netz, zieht K Wege und misst die Rechenzeit (im venv `~/fm_ws/venv` starten) |
-| `auswahl/` | Wählt aus den K Pfaden einen aus, eine Datei pro Regel (zurzeit nur `zufall`). Eigene Regel einbauen: `auswahl/README.md` |
+| `auswahl/` | Wählt aus den K Pfaden einen aus, eine Datei pro Regel (`zufall` als Standard, `v5` mit Kollisionsprüfung). Eigene Regel einbauen: `auswahl/README.md` |
 | `FMModell/` | Trainiertes Modell `08_mix_v2_512x4` (Standard; `model.py` lädt es nur mit torch) und das untrainierte Platzhalter-Netz `dummy_untrained` |
 | `telemetry/` | Live-Ansicht auf dem PC: RViz-Konfiguration, Ziel-Dashboard (`fm_dashboard.py`), Geschwindigkeitsplot (`speed_plot.py`) und Startskript |
 | `logs/` | CSV-Logs von Testfahrten (MPC-Trockentest, Pure-Pursuit-Lauf) |

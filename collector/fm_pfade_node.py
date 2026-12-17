@@ -144,7 +144,8 @@ class PfadeNode(Collector):
                     + ", ".join(f"{g} {n}" for g, n in self.gruende.items())) if self.t_net else "nichts geändert"
             self.get_logger().info(f"{self.n_scans} Scans, {len(self.t_net)}-mal neu berechnet ({netz}), "
                                    f"Ziel im Fahrzeugframe ({goal[0]:+.2f}, {goal[1]:+.2f}) m, "
-                                   f"gewählter Pfad: {self.gewaehlt}")
+                                   f"gewählter Pfad: {self.gewaehlt}"
+                                   + (f" ({info})" if (info := getattr(self.waehle, "info", "")) else ""))
             self.t_net, self.t_last_log, self.n_scans, self.gruende = [], time.time(), 0, {}
 
     def auswaehlen(self, wege, pkg):
