@@ -11,8 +11,10 @@ Paket als .npz. Das Netz selbst wird hier nicht aufgerufen.
 
 Das Ziel
   ohne --goal   von /fm_goal (geometry_msgs/PointStamped, Frame map, aus telemetry/goal_picker.py). Es wird bei
-                jedem Scan mit der neuesten TF in den Fahrzeugframe base_link umgerechnet, bleibt also fest an
-                seinem Ort in der Karte, auch wenn der Roboter fährt.
+                jedem Scan in den Fahrzeugframe base_link umgerechnet, bleibt also fest an seinem Ort in der
+                Karte, auch wenn der Roboter fährt. Die Roboterlage dafür ist: letzte SLAM-Korrektur (map -> odom,
+                bei jedem Scan die neueste vorhandene) plus Odometrie zum Scan.
+                Ein langsames SLAM verzögert das Ziel dadurch nicht (docs/slam_verzoegerung_beim_fahren_2026-12-17.md).
                 Sicherheit: Das Ziel gilt nur, solange es laufend kommt (Herzschlag 5 Hz). Kommt länger als
                 GOAL_TIMEOUT (1 s, Empfangszeit auf dem Roboter) nichts, oder kommt "kein Ziel" (NaN), gibt es
                 keine Pakete mehr, bis wieder ein Ziel kommt.
@@ -48,7 +50,6 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import PointStamped
 from nav_msgs.msg import Odometry
-from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
@@ -72,6 +73,22 @@ GOAL_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT, durabi
 
 
 # ── Aufbereitung (ohne ROS) ──────────────────────────────────────────────────
+
+def yaw_of(q):
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+def goal_to_vehicle(goal_map, map_to_odom, odom_pose):
+    """Ziel (x, y) aus der Karte in den Fahrzeugframe.
+    map_to_odom = (x, y, yaw): rechnet Kartenpunkte nach odom um (letzte SLAM-Korrektur).
+    odom_pose   = (x, y, yaw): Lage des Fahrzeugs im Frame odom (aktuelle Odometrie)."""
+    tx, ty, a = map_to_odom
+    gx = math.cos(a) * goal_map[0] - math.sin(a) * goal_map[1] + tx
+    gy = math.sin(a) * goal_map[0] + math.cos(a) * goal_map[1] + ty
+    px, py, yaw = odom_pose
+    dx, dy = gx - px, gy - py
+    return math.cos(yaw) * dx + math.sin(yaw) * dy, -math.sin(yaw) * dx + math.cos(yaw) * dy
+
 
 def scan_to_grid(ranges, angle_min, angle_increment, range_min, range_max):
     """Beliebigen LaserScan auf das Trainingsraster bringen: 1450 Strahlen, Strahl i bei i * 2pi / 1450."""
@@ -120,7 +137,7 @@ def build_package(scan: LaserScan, odom: Odometry, odom_dt, goal, model_cfg, mod
     if model_cfg["use_speed"]:
         cond += [v / V_NORM, w / W_NORM]
     p, q = odom.pose.pose.position, odom.pose.pose.orientation
-    yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+    yaw = yaw_of(q)
     return {
         "lidar": lidar,
         "cond": np.asarray(cond, dtype=np.float32),
@@ -166,7 +183,7 @@ def summary(pkg, model_cfg):
 class Collector(Node):
     """Empfängt /scan, /odom und das Ziel und baut daraus Pakete (package_for_scan).
 
-    fixed_goal = (x, y) im Fahrzeugframe: festes Ziel. None: Ziel von /fm_goal, per TF nach base_link.
+    fixed_goal = (x, y) im Fahrzeugframe: festes Ziel. None: Ziel von /fm_goal, umgerechnet nach base_link.
     """
 
     def __init__(self, name="fm_collect", fixed_goal=None):
@@ -174,6 +191,8 @@ class Collector(Node):
         self.fixed_goal = None if fixed_goal is None else (float(fixed_goal[0]), float(fixed_goal[1]))
         self.goal_msg = None     # letztes /fm_goal (PointStamped), None = kein Ziel
         self.goal_recv = None    # time.monotonic() beim Empfang des letzten /fm_goal
+        self.slam_corr = None    # letzte SLAM-Korrektur (x, y, yaw): Kartenpunkte -> odom
+        self.slam_frames = None  # (Kartenframe, Odometrieframe), zu denen slam_corr gehört
         self.goal_state = None   # zuletzt gemeldeter Zustand, damit Wechsel nur einmal geloggt werden
         self.scan = None
         self.scan_new = False    # Scan noch nicht verpackt (Dauer-Modus)
@@ -225,8 +244,23 @@ class Collector(Node):
         st, msg = min(self.odoms, key=lambda o: abs(o[0] - stamp))
         return msg, abs(st - stamp)
 
-    def goal_vehicle(self):
-        """Ziel im Fahrzeugframe. Rückgabe (goal, goal_map, quelle) oder (None, None, grund)."""
+    def slam_correction(self, map_frame, odom_frame):
+        """Neueste SLAM-Korrektur map -> odom. Gibt es gerade keine, gilt die letzte weiter.
+        Rückgabe (korrektur, None) oder (None, Grund), wenn es noch nie eine gab."""
+        if self.slam_frames != (map_frame, odom_frame):
+            self.slam_corr = None
+        try:
+            tf = self.tf_buffer.lookup_transform(odom_frame, map_frame, Time())     # neueste vorhandene
+        except TransformException as e:
+            return self.slam_corr, f"noch keine SLAM-Korrektur {map_frame} -> {odom_frame} ({e})"
+        t = tf.transform.translation
+        self.slam_corr = (t.x, t.y, yaw_of(tf.transform.rotation))
+        self.slam_frames = (map_frame, odom_frame)
+        return self.slam_corr, None
+
+    def goal_vehicle(self, odom):
+        """Ziel im Fahrzeugframe zum Zeitpunkt von odom (Odometrie zum Scan).
+        Rückgabe (goal, goal_map, quelle) oder (None, None, grund)."""
         if self.fixed_goal is not None:
             return self.fixed_goal, (math.nan, math.nan), "fest"
         g = self.goal_msg
@@ -237,16 +271,13 @@ class Collector(Node):
             self._goal_log("timeout", f"Ziel abgelaufen: seit {age:.1f} s kein /fm_goal (Fenster FM-Ziel zu, "
                                       f"PC oder WLAN weg?): keine Pakete mehr")
             return None, None, f"Ziel abgelaufen (seit {age:.1f} s kein /fm_goal)"
-        try:
-            tf = self.tf_buffer.lookup_transform(VEHICLE_FRAME, g.header.frame_id, Time(),
-                                                 timeout=Duration(seconds=0.05))
-        except TransformException as e:
-            return None, None, f"TF {g.header.frame_id} -> {VEHICLE_FRAME} fehlt ({e})"
-        t, q = tf.transform.translation, tf.transform.rotation
-        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
-        c, s = math.cos(yaw), math.sin(yaw)
-        x, y = g.point.x, g.point.y
-        return (c * x - s * y + t.x, s * x + c * y + t.y), (x, y), "fm_goal"
+        corr, reason = self.slam_correction(g.header.frame_id, odom.header.frame_id)
+        if corr is None:
+            return None, None, reason
+        p = odom.pose.pose
+        goal_map = (g.point.x, g.point.y)
+        return (goal_to_vehicle(goal_map, corr, (p.position.x, p.position.y, yaw_of(p.orientation))),
+                goal_map, "fm_goal")
 
     def package_for_scan(self, model_cfg, model_dir):
         """Paket zum neuesten Scan. Rückgabe (paket, None) oder (None, Grund, warum es keins gibt)."""
@@ -257,7 +288,7 @@ class Collector(Node):
         odom, dt = self.odom_at(st)
         if odom is None or dt >= MAX_ODOM_DT:
             return None, f"kein /odom innerhalb {MAX_ODOM_DT * 1000:.0f} ms um den Scan"
-        goal, goal_map, source = self.goal_vehicle()
+        goal, goal_map, source = self.goal_vehicle(odom)
         if goal is None:
             return None, source
         return build_package(self.scan, odom, dt, goal, model_cfg, model_dir, source, goal_map), None

@@ -115,6 +115,7 @@ Visualization Manager:
       Namespaces:
         fm_paths: true
         fm_goal_base: true
+        fm_lidar_netz: true
       Topic:
         Value: /fm_paths
         Depth: 5

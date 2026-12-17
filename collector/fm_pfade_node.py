@@ -6,6 +6,7 @@ Zu jedem neuen Scan:
      Fahrzeugframe base_link
   2. K Pfade ziehen (Standard: FMModell/08_mix_v2_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
   3. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Frame base_link, Zeitstempel des Scans)
+     Dazu gelbe Punkte (Namespace fm_lidar_netz): der Lidar, wie ihn das Netz sieht, also ein Punkt pro Sektor
 
     ./fm_paths.sh [--k 1] [--seed 0] [--model FMModell/<ordner>] [--goal X Y]   # kurz, aus dem Repo-Ordner
 
@@ -26,8 +27,22 @@ from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Point
 from visualization_msgs.msg import Marker, MarkerArray
 
-from fm_collect import DEFAULT_MODEL, VEHICLE_FRAME, Collector
+from fm_collect import DEFAULT_MODEL, MIN_RANGE, VEHICLE_FRAME, Collector
 from fm_netz_test import load_model_module
+
+
+LIDAR_X = 0.074     # m, Lidar vor der Fahrzeugmitte (TF base_link -> laser_frame, wie im Training)
+
+
+def netz_punkte(lidar, bins):
+    """Netz-Eingang lidar [2 * bins] (Kodierung "inverse") zurück in Punkte [n, 2] in m, Fahrzeugframe.
+    Das Netz kennt pro Sektor nur den kleinsten Abstand, nicht den genauen Strahl: Punkt in der Sektormitte.
+    Sektoren ganz ohne Echo fehlen. Näher als MIN_RANGE (0,15 m) sieht für das Netz aus wie MIN_RANGE."""
+    f, echo = lidar[:bins], lidar[bins:]
+    k = np.flatnonzero(echo > 0)
+    r = MIN_RANGE / f[k]
+    a = (k + 0.5) * 2.0 * np.pi / bins
+    return np.stack([LIDAR_X + r * np.cos(a), r * np.sin(a)], axis=-1)
 
 
 class PfadeNode(Collector):
@@ -55,7 +70,7 @@ class PfadeNode(Collector):
         wege = self.mod.ziehen(self.model, self.cfg, pkg["lidar"], pkg["cond"], k=self.k, seed=seed)
         self.t_net.append(time.perf_counter() - t0)
         goal = pkg["goal"]
-        self.publish(wege, goal)
+        self.publish(wege, goal, pkg["lidar"])
         self.showing = True
         self.n_done += 1
         if time.time() - self.t_last_log >= 5.0:
@@ -64,7 +79,7 @@ class PfadeNode(Collector):
                 f"Ziel im Fahrzeugframe ({goal[0]:+.2f}, {goal[1]:+.2f}) m")
             self.t_net, self.t_last_log = [], time.time()
 
-    def publish(self, wege, goal):
+    def publish(self, wege, goal, lidar):
         arr = MarkerArray()
         clear = Marker()
         clear.action = Marker.DELETEALL
@@ -92,6 +107,18 @@ class PfadeNode(Collector):
         g.color.r, g.color.g, g.color.b, g.color.a = 0.2, 0.6, 1.0, 0.4
         g.lifetime = life
         arr.markers.append(g)
+        if self.cfg["lidar_encoding"] == "inverse":
+            q = Marker()                # Lidar, wie ihn das Netz sieht
+            q.header.frame_id = VEHICLE_FRAME
+            q.header.stamp = self.scan.header.stamp
+            q.ns, q.id, q.type, q.action = "fm_lidar_netz", 0, Marker.POINTS, Marker.ADD
+            q.pose.orientation.w = 1.0
+            q.scale.x = q.scale.y = 0.05
+            q.color.r, q.color.g, q.color.b, q.color.a = 1.0, 0.85, 0.0, 1.0
+            q.lifetime = life
+            q.points = [Point(x=float(x), y=float(y), z=0.06)
+                        for x, y in netz_punkte(lidar, self.cfg["lidar_bins"])]
+            arr.markers.append(q)
         self.pub.publish(arr)
 
 
