@@ -90,8 +90,22 @@ Die Fahrten waren nicht identisch, und die Karte war in Messung 2 noch klein. Im
 Sekunde Fahrt etwa ein Scan dazu; die Grenze von rund 1000 Scans wäre also nach grob 15 bis 20 min reiner Fahrzeit
 erreicht (hochgerechnet).
 
+## Nachtrag: Mit den Originalwerten verdreht sich die Karte beim Drehen auf der Stelle
+
+Beobachtet am 17.12. mit `scoutlaunch` (Original), ein einziges SLAM im Netz:
+
+| Größe | Wert |
+|---|---|
+| Drehung laut Odometrie seit dem Start | −334° (kaum Strecke, rund 0,4 m vom Start) |
+| gespeicherte Scans | 3 |
+| Verdrehung Scan gegen Karte | −26,8°, Position passt (3 cm) |
+
+Bei einem Abgleich alle 0,2 rad wären rund 29 Scans zu erwarten. Reines Drehen löst im Original also offenbar keinen
+Abgleich aus. Wahrscheinlicher Grund ist `check_min_dist_and_heading_precisely: false`; in `slam_fast.yaml` und
+`slam_fast_karte5s.yaml` steht es auf `true`, dort kamen beim Drehen laufend Updates. Ohne Abgleich bleibt der Drehfehler
+der Odometrie stehen (8 % von 334° sind 27°, passend zum Fahrtest mit rund 10 % auf der Stelle).
+
 ## Nächste Schritte
 
-1. Läuft vorübergehend seit dem 17.12.: Originalwerte mit `map_update_interval` 5 s (Datei nur in `/tmp` auf dem
-   Roboter). Noch keine Langzeitmessung.
-2. Danach entscheiden, welche Werte fest in `slam_fast.yaml` kommen.
+1. `config/slam_fast_karte5s.yaml` (häufiger Abgleich, Karte alle 5 s) auf einer langen Fahrt testen.
+2. Danach absprechen, ob die Werte in `slam_fast.yaml` übernommen werden.

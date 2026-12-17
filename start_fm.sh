@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Ein Befehl für alles, auf dem PC (WSL): Roboter-Software, Flow-Matching-Netz und RViz starten.
+# Der Roboter fährt dabei nicht, es werden nur Pfade angezeigt.
+#
+#   start_fm            # starten (10 Pfade). Was auf dem Roboter schon läuft, wird weiterbenutzt
+#   start_fm --k 1      # Optionen gehen an fm_paths.sh, gelten nur, wenn das Netz neu gestartet wird
+#   start_fm status     # zeigen, was auf dem Roboter läuft
+#   start_fm stop       # beenden, was start_fm auf dem Roboter gestartet hat
+#
+# RViz schließen beendet nur die Anzeige (Ziel wird zurückgenommen). Der Roboter läuft weiter, bis "start_fm stop".
+# Logs auf dem Roboter: ~/scoutlaunch.log, ~/fm_pfade.log
+set -eo pipefail
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+ROBOT="${FM_ROBOT:-robot}"      # Name aus ~/.ssh/config
+
+AKTION=start
+case "${1:-}" in start|stop|status) AKTION="$1"; shift ;; esac
+[ $# -eq 0 ] && set -- --k 10
+
+if [ "$AKTION" = start ] && pgrep -f "rviz2 -d .*scout\.rviz|fm_dashboard\.py" >/dev/null; then
+    echo "Abbruch: RViz oder das Ziel-Dashboard läuft auf diesem PC schon. Erst schließen, sonst kommt jede Abfrage doppelt." >&2
+    exit 1
+fi
+
+echo "==> Verbinde mit dem Roboter ($ROBOT) ..."
+ssh -o BatchMode=yes -o ConnectTimeout=10 "$ROBOT" "bash -s -- $AKTION $(printf '%q ' "$@")" <<'ROBOTER'
+AKTION="$1"; shift
+REPO="$HOME/fm_ws/src/Flowmatching_Implementation"
+SW_PID="$HOME/fmlaunch.pid"; NETZ_PID="$HOME/fm_pfade.pid"
+software() { pgrep -f '/ros2 launch scoutmini_launch|/async_slam_toolbox_node'; }
+netz() { pgrep -f 'python collector/fm_pfade_node\.py'; }
+unser() { # $1 PID-Datei, $2 Muster: gibt die PID aus, wenn sie noch zu unserem Programm gehört
+    local p; p="$(cat "$1" 2>/dev/null)" || return 1
+    [ -n "$p" ] && ps -p "$p" -o args= | grep -q -- "$2" && echo "$p"; }
+beenden() { # PIDs: erst freundlich, nach 10 s hart
+    kill "$@" 2>/dev/null
+    for _ in $(seq 10); do kill -0 "$@" 2>/dev/null || return 0; sleep 1; done
+    kill -KILL "$@" 2>/dev/null; return 0; }
+config() { local c; c="$(pgrep -af '/ros2 launch scoutmini_launch' | grep -o 'slam_params:=[^ ]*' | head -1)"; echo "${c:-Original (slam_toolbox.yaml)}"; }
+
+case "$AKTION" in
+status)
+    if software >/dev/null; then echo "Roboter-Software: läuft, SLAM-Config $(config)"; else echo "Roboter-Software: aus"; fi
+    if netz >/dev/null; then echo "Netz: läuft ($(ps -p "$(netz | head -1)" -o args= | sed 's/.*fm_pfade_node.py *//'))"; else echo "Netz: aus"; fi
+    ;;
+stop)
+    if p="$(unser "$NETZ_PID" fm_pfade_node)"; then beenden "$p"; echo "Netz beendet"
+    elif netz >/dev/null; then echo "Netz läuft, wurde aber nicht von start_fm gestartet: bleibt an"; else echo "Netz war schon aus"; fi
+    if p="$(unser "$SW_PID" scoutmini.launch.py)"; then
+        # der Launch lässt seine Nodes beim Beenden zum Teil übrig, deshalb alle mitnehmen
+        beenden $(pgrep -P "$p") "$p"; echo "Roboter-Software beendet"
+    elif software >/dev/null; then echo "Roboter-Software läuft, wurde aber nicht von start_fm gestartet: bleibt an"; else echo "Roboter-Software war schon aus"; fi
+    ;;
+start)
+    cd "$REPO" || exit 1
+    if software >/dev/null; then
+        echo "Roboter-Software läuft schon, wird weiterbenutzt. SLAM-Config: $(config)"
+    else
+        echo "Starte Roboter-Software (Motoren, Lidar, SLAM), dauert rund 20 s ..."
+        setsid nohup ./fm_start.sh > "$HOME/scoutlaunch.log" 2>&1 < /dev/null &
+        p=$!; echo "$p" > "$SW_PID"
+        for _ in $(seq 45); do
+            grep -q "Registering sensor" "$HOME/scoutlaunch.log" && break
+            kill -0 "$p" 2>/dev/null || break
+            sleep 1
+        done
+        if ! grep -q "Registering sensor" "$HOME/scoutlaunch.log"; then
+            echo "FEHLER: Roboter-Software ist nicht hochgekommen. Letzte Zeilen:"; tail -8 "$HOME/scoutlaunch.log"; exit 1
+        fi
+        echo "Roboter-Software läuft"
+    fi
+    if netz >/dev/null; then
+        echo "Netz läuft schon, wird weiterbenutzt ($(ps -p "$(netz | head -1)" -o args= | sed 's/.*fm_pfade_node.py *//'))"
+    else
+        echo "Starte Netz ($*) ..."
+        setsid nohup ./fm_paths.sh "$@" > "$HOME/fm_pfade.log" 2>&1 < /dev/null &
+        p=$!; echo "$p" > "$NETZ_PID"
+        for _ in $(seq 30); do grep -q "Sendet Pfade" "$HOME/fm_pfade.log" && break; kill -0 "$p" 2>/dev/null || break; sleep 1; done
+        if ! grep -q "Sendet Pfade" "$HOME/fm_pfade.log"; then
+            echo "FEHLER: Netz ist nicht hochgekommen. Letzte Zeilen:"; tail -8 "$HOME/fm_pfade.log"; exit 1
+        fi
+        echo "Netz läuft"
+    fi
+    ;;
+esac
+ROBOTER
+
+[ "$AKTION" = start ] || exit 0
+echo "==> Öffne RViz. Ziel setzen: p drücken, auf die Karte klicken, \"Als Ziel setzen\""
+"$REPO/telemetry/open_rviz.sh"
+echo "==> RViz ist zu. Der Roboter läuft weiter. Beenden mit: start_fm stop"

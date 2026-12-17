@@ -6,7 +6,20 @@ Wie Roboter, Sensoren, ROS und PC zusammenspielen, steht in [SYSTEM.md](SYSTEM.m
 
 ## Schnellstart: FM-Pfade live in RViz
 
-Drei Terminals. Der Roboter fährt dabei **nicht**, es werden nur Pfade angezeigt.
+Der Roboter fährt dabei **nicht**, es werden nur Pfade angezeigt.
+
+**Kurz, ein Befehl auf dem PC (WSL):**
+
+```bash
+start_fm            # Roboter-Software, Netz (10 Pfade) und RViz starten. Was schon läuft, wird weiterbenutzt
+start_fm status     # zeigen, was auf dem Roboter läuft
+start_fm stop       # beenden, was start_fm auf dem Roboter gestartet hat
+```
+
+RViz schließen beendet nur die Anzeige, der Roboter läuft weiter. Einmalig einrichten (im Repo-Ordner):
+`ln -s "$PWD/start_fm.sh" ~/.local/bin/start_fm`. Braucht SSH per Schlüssel zum Host `robot` aus `~/.ssh/config`.
+
+**Oder einzeln von Hand, in drei Terminals:**
 
 | # | Wo | Befehl | Was passiert |
 |---|---|---|---|
@@ -16,9 +29,12 @@ Drei Terminals. Der Roboter fährt dabei **nicht**, es werden nur Pfade angezeig
 
 - `fmlaunch` ist ein Alias in `~/.bashrc` auf dem Roboter: `scoutlaunch` mit `slam_params:=…/config/slam_fast.yaml`.
   Ohne Alias geht auch `scoutlaunch`.
-- Alternative SLAM-Einstellung `config/slam_fast_karte5s.yaml` (wie `slam_fast.yaml`, Karte nur alle 5 s gezeichnet, damit die
-  Position bei langen Fahrten nicht nachhängt). Statt `fmlaunch` starten mit:
+- Alternative: `./fm_start.sh` im Repo-Ordner startet statt `fmlaunch` mit `config/slam_fast_karte5s.yaml` (wie `slam_fast.yaml`,
+  Karte nur alle 5 s gezeichnet, damit die Position bei langen Fahrten nicht nachhängt). Es bricht ab, wenn die
+  Roboter-Software oder ein SLAM schon läuft. Andere Config: `./fm_start.sh config/slam_fast.yaml`.
+  Von Hand geht es auch mit
   `scoutlaunch slam_params:=$HOME/fm_ws/src/Flowmatching_Implementation/config/slam_fast_karte5s.yaml`
+- Jeder Start beginnt mit einer neuen Karte. RViz danach schließen und neu öffnen.
 - `./fm_paths.sh` sourct ROS und startet `collector/fm_pfade_node.py` mit dem Python aus `~/fm_ws/venv` (dort ist
   torch installiert). Optionen: `--k 10` (mehrere Pfade, Standard 1), `--seed -1` (neues Rauschen je Scan, Standard fester Seed 0), `--goal 1.5 0.0` (festes Ziel ohne RViz),
   `--model FMModell/<ordner>`.
