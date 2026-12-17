@@ -13,7 +13,7 @@ Der Roboter fährt dabei **nicht**, es werden nur Pfade angezeigt.
 ```bash
 start_fm            # Roboter-Software, Netz (10 Pfade) und RViz starten. Was schon läuft, wird weiterbenutzt
 start_fm status     # zeigen, was auf dem Roboter läuft
-start_fm stop       # beenden, was start_fm auf dem Roboter gestartet hat
+start_fm stop       # beenden, was start_fm auf dem Roboter gestartet hat, und den Lidar-Motor ausschalten
 ```
 
 RViz schließen beendet nur die Anzeige, der Roboter läuft weiter.
@@ -24,6 +24,8 @@ RViz schließen beendet nur die Anzeige, der Roboter läuft weiter.
   `mkdir -p ~/.local/bin && ln -s "$PWD/start_fm.sh" ~/.local/bin/start_fm`
 - **Ohne Passwort (optional):** einmalig `[ -f ~/.ssh/id_ed25519 ] || ssh-keygen -t ed25519`, dann `ssh-copy-id ccps@192.168.2.90`.
 - Andere Roboter-Adresse: `FM_ROBOT=ccps@<adresse> start_fm`.
+- Dreht das Lidar nach Ctrl+C bei `fmlaunch` oder `scoutlaunch` weiter: `start_fm stop` schaltet nur noch den Motor ab
+  (`collector/lidar_aus.py`).
 - Alle nutzen auf dem Roboter denselben Benutzer: `start_fm stop` beendet auch, was andere mit `start_fm` gestartet haben.
 
 **Oder einzeln von Hand, in drei Terminals:**

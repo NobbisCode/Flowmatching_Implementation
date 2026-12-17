@@ -54,6 +54,8 @@ stop)
         # der Launch lässt seine Nodes beim Beenden zum Teil übrig, deshalb alle mitnehmen
         beenden $(pgrep -P "$p") "$p"; echo "Roboter-Software beendet"
     elif software >/dev/null; then echo "Roboter-Software läuft, wurde aber nicht von start_fm gestartet: bleibt an"; else echo "Roboter-Software war schon aus"; fi
+    # der Treiber lässt den Lidar-Motor sonst weiterdrehen
+    software >/dev/null || python3 "$REPO/collector/lidar_aus.py" 2>&1
     ;;
 start)
     cd "$REPO" || exit 1
