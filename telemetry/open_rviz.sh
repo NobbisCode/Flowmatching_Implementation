@@ -34,7 +34,12 @@ else
 fi
 
 echo "==> Prüfe, ob die Roboter-Topics per DDS sichtbar sind ..."
-TOPICS=$(timeout 15 ros2 topic list --no-daemon 2>/dev/null || true)
+# Bei schwankendem WLAN findet eine kurze Suche den Roboter oft nicht: 5 s suchen, bis zu 3 Versuche
+for versuch in 1 2 3; do
+    TOPICS=$(timeout 20 ros2 topic list --no-daemon --spin-time 5 2>/dev/null || true)
+    grep -qx /scan <<<"$TOPICS" && break
+    echo "    Versuch $versuch: /scan noch nicht gefunden"
+done
 if ! grep -qx /scan <<<"$TOPICS"; then
     cat >&2 <<'MSG'
 /scan ist nicht sichtbar: DDS vom Roboter kommt nicht in WSL an.
