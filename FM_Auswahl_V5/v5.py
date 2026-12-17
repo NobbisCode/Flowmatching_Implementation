@@ -1,6 +1,6 @@
-"""FM-Auswahl V5: Kollision, Sicht und Bewertung nach auswahl/v5/pruefung.py (dort unverändert übernommen).
+"""FM-Auswahl V5: Kollision, Sicht und Bewertung nach fm_auswahl/pruefung.py.
 
-Diese Datei schließt sie nur an unsere Schnittstelle an (auswahl/README.md) und entfernt vorher Lidar-Punkte, die im
+Diese Datei schließt sie nur an unsere Schnittstelle an (README.md in diesem Ordner) und entfernt vorher Lidar-Punkte, die im
 Roboter selbst liegen. Im Fahrtest vom 17.12.2026 gab es die in 15 % der Scans, und jeder davon sperrt alle Pfade.
 """
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "v5"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "fm_auswahl"))
 from pruefung import Config, scan_cloud, select
 
 CONFIG = Config()           # Radius 0,472 m ab Fahrzeugmitte, siehe pruefung.py

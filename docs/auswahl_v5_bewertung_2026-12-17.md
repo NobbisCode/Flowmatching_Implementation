@@ -1,6 +1,6 @@
 # Wie sinnvoll sind die Regeln der Auswahl V5? (17.12.2026)
 
-Geprüft: `auswahl/v5/pruefung.py` (Radius 0,472 m, unverändert) mit 10 Pfaden des Modells 08 auf aufgezeichneten Scans.
+Geprüft: `FM_Auswahl_V5/fm_auswahl/pruefung.py` (Radius 0,472 m, unverändert) mit 10 Pfaden des Modells 08 auf aufgezeichneten Scans.
 Lidar-Punkte im Roboterumriss sind entfernt. Künstliche Ziele in 1,5 m Abstand, am Zielpunkt selbst ist Platz:
 
 - **Freie Sicht:** Die gerade Linie zum Ziel hat überall mehr als 0,5 m Platz.

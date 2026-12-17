@@ -1,4 +1,4 @@
-"""Platzhalter: wählt zufällig einen der vorgeschlagenen Pfade. Schnittstelle siehe auswahl/README.md."""
+"""Platzhalter: wählt zufällig einen der vorgeschlagenen Pfade. Schnittstelle siehe README.md in diesem Ordner."""
 
 import numpy as np
 

@@ -7,7 +7,7 @@ Zu jedem neuen Scan:
   2. Nur wenn sich etwas geändert hat (Ziel, Bewegung, Tempo oder Lidar, siehe neu_noetig): K Pfade ziehen. Sonst bleiben
      die letzten Pfade stehen, fest am Boden (Frame odom). Mit --immer wird bei jedem Scan neu gezogen.
      Modell (Standard: FMModell/08_mix_v2_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
-  3. Zu neuen Pfaden wählt die Auswahl (auswahl/<name>.py, Standard zufall) einen aus, siehe auswahl/README.md
+  3. Zu neuen Pfaden wählt die Auswahl (FM_Auswahl_V5/<name>.py, Standard zufall) einen aus, siehe FM_Auswahl_V5/README.md
   4. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Zeitstempel des Scans):
      der gewählte dick und deckend (Namespace fm_auswahl), die anderen dünn und blass (fm_paths)
      Dazu gelbe Punkte (Namespace fm_lidar_netz): der Lidar, wie ihn das Netz sieht, also ein Punkt pro Sektor.
@@ -39,7 +39,7 @@ from fm_netz_test import load_model_module
 
 
 ODOM_FRAME = "odom"
-AUSWAHL_ORDNER = Path(__file__).resolve().parent.parent / "auswahl"
+AUSWAHL_ORDNER = Path(__file__).resolve().parent.parent / "FM_Auswahl_V5"
 STANDARD_AUSWAHL = "zufall"
 LIDAR_Z = 0.12      # m, Höhe der gelben Punkte in RViz: über dem roten /scan (Lidar sitzt auf 0,08 m)
 LIDAR_X = 0.074     # m, Lidar vor der Fahrzeugmitte (TF base_link -> laser_frame, wie im Training)
@@ -88,7 +88,7 @@ def lidar_aenderung(alt, neu, bins):
 
 
 def lade_auswahl(name):
-    """Funktion waehle(wege, paket) aus auswahl/<name>.py."""
+    """Funktion waehle(wege, paket) aus FM_Auswahl_V5/<name>.py."""
     datei = AUSWAHL_ORDNER / f"{name}.py"
     if not datei.is_file():
         da = ", ".join(sorted(f.stem for f in AUSWAHL_ORDNER.glob("*.py")))
@@ -258,7 +258,7 @@ def main():
                         "sich nur mit Scan und Ziel. -1 = bei jedem Scan neues Rauschen (Pfad springt, zeigt die Streuung)")
     p.add_argument("--immer", action="store_true", help="bei jedem Scan neue Pfade, auch wenn sich nichts geändert hat")
     p.add_argument("--auswahl", default=STANDARD_AUSWAHL, metavar="NAME",
-                   help=f"welcher Pfad genommen wird: auswahl/<NAME>.py (Standard: {STANDARD_AUSWAHL})")
+                   help=f"welcher Pfad genommen wird: FM_Auswahl_V5/<NAME>.py (Standard: {STANDARD_AUSWAHL})")
     args = p.parse_args()
     waehle = lade_auswahl(args.auswahl)
 
