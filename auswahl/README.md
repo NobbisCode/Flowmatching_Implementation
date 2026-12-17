@@ -1,6 +1,14 @@
 # Auswahl: welcher der K vorgeschlagenen Pfade wird genommen?
 
-Eine Datei pro Regel. Zurzeit gibt es nur den Platzhalter `zufall.py`.
+Eine Datei pro Regel:
+
+| Regel | Was sie tut |
+|---|---|
+| `zufall` (Standard) | Platzhalter, wählt zufällig |
+| `v5` | Wirft Pfade mit Kollision oder durch nicht einsehbare Bereiche raus und bewertet den Rest (Zielfortschritt, Abstand, Glattheit, Anfangsrichtung). Kern in `v5/pruefung.py`, `v5.py` ist nur der Anschluss |
+
+Statusworte von `v5` im Log: `OK`, `COLLISION` (näher als 0,472 m an einem Lidar-Punkt, ab Fahrzeugmitte), `UNKNOWN` (nicht
+einsehbar), `GAP` (Sprung im Pfad), `STOP` (Pfad oder Ziel näher als 0,15 m, sperrt alle Pfade).
 
 ## Eigene Regel einbauen
 
@@ -29,7 +37,7 @@ nicht. Dazwischen bleibt die letzte Auswahl stehen.
 | `paket["v"]`, `paket["w"]` | Tempo in m/s und Drehung in rad/s |
 | `paket["odom_pose"]` | Roboterlage `[x, y, yaw]` im Frame `odom`, z. B. um mit dem zuletzt gewählten Pfad zu vergleichen |
 
-`wege` und `paket` nicht verändern. Zwischenwerte (z. B. die letzte Auswahl) kann sich die Datei in einer globalen
+`wege` und `paket` nicht verändern. Optional: ein Text in `waehle.info` erscheint im Log hinter der Nummer des Pfads. Zwischenwerte (z. B. die letzte Auswahl) kann sich die Datei in einer globalen
 Variable merken. Wirft die Funktion einen Fehler oder gibt sie eine ungültige Nummer zurück, steht das im Log, und es
 wird kein Pfad ausgewählt.
 
