@@ -7,7 +7,9 @@ Zu jedem neuen Scan:
   2. Nur wenn sich etwas geändert hat (Ziel, Bewegung, Tempo oder Lidar, siehe neu_noetig): K Pfade ziehen. Sonst bleiben
      die letzten Pfade stehen, fest am Boden (Frame odom). Mit --immer wird bei jedem Scan neu gezogen.
      Modell (Standard: FMModell/08_mix_v2_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
-  3. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Zeitstempel des Scans)
+  3. Zu neuen Pfaden wählt die Auswahl (auswahl/<name>.py, Standard zufall) einen aus, siehe auswahl/README.md
+  4. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Zeitstempel des Scans):
+     der gewählte dick und deckend (Namespace fm_auswahl), die anderen dünn und blass (fm_paths)
      Dazu gelbe Punkte (Namespace fm_lidar_netz): der Lidar, wie ihn das Netz sieht, also ein Punkt pro Sektor.
      Die gelben Punkte kommen auch ohne Ziel, dann ohne Pfade.
 
@@ -22,7 +24,9 @@ Ohne gültiges Ziel zieht der Node keine Pfade und nimmt die alten aus RViz: kei
 """
 
 import argparse
+import importlib.util
 import time
+from pathlib import Path
 
 import numpy as np
 import rclpy
@@ -35,6 +39,8 @@ from fm_netz_test import load_model_module
 
 
 ODOM_FRAME = "odom"
+AUSWAHL_ORDNER = Path(__file__).resolve().parent.parent / "auswahl"
+STANDARD_AUSWAHL = "zufall"
 LIDAR_Z = 0.12      # m, Höhe der gelben Punkte in RViz: über dem roten /scan (Lidar sitzt auf 0,08 m)
 LIDAR_X = 0.074     # m, Lidar vor der Fahrzeugmitte (TF base_link -> laser_frame, wie im Training)
 
@@ -81,13 +87,27 @@ def lidar_aenderung(alt, neu, bins):
     return longest
 
 
+def lade_auswahl(name):
+    """Funktion waehle(wege, paket) aus auswahl/<name>.py."""
+    datei = AUSWAHL_ORDNER / f"{name}.py"
+    if not datei.is_file():
+        da = ", ".join(sorted(f.stem for f in AUSWAHL_ORDNER.glob("*.py")))
+        raise SystemExit(f"Auswahl nicht gefunden: {datei} (vorhanden: {da})")
+    spec = importlib.util.spec_from_file_location(f"auswahl_{name}", datei)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.waehle
+
+
 class PfadeNode(Collector):
-    def __init__(self, mod, model, cfg, model_dir, k, fixed_goal=None, seed=0, immer=False):
+    def __init__(self, mod, model, cfg, model_dir, k, fixed_goal=None, seed=0, immer=False, waehle=None):
         super().__init__("fm_pfade", fixed_goal)
         self.mod, self.model, self.cfg, self.model_dir, self.k = mod, model, cfg, model_dir, k
         self.seed = seed                # >= 0: immer dasselbe Startrauschen; < 0: bei jedem Scan neues
         self.pub = self.create_publisher(MarkerArray, "/fm_paths", 10)
         self.immer = immer
+        self.waehle = waehle            # Auswahl: waehle(wege, paket) -> Nummer oder None
+        self.gewaehlt = None            # Nummer des gewählten Pfads
         self.n_done, self.t_net, self.t_last_log = 0, [], time.time()
         self.ref = None                 # Paket der letzten Berechnung, None = keine gültigen Pfade
         self.wege_odom = None           # letzte Pfade [K, 20, 2] und ihr Start [2] im Frame odom
@@ -113,6 +133,7 @@ class PfadeNode(Collector):
             x, y, yaw = pkg["odom_pose"]
             c, s = np.cos(yaw), np.sin(yaw)
             self.wege_odom = wege @ np.array([[c, s], [-s, c]]) + [x, y], (x, y)
+            self.gewaehlt = self.auswaehlen(wege, pkg)
             self.ref, self.n_lidar = pkg, 0
             self.gruende[grund] = self.gruende.get(grund, 0) + 1
             self.n_done += 1
@@ -122,8 +143,25 @@ class PfadeNode(Collector):
             netz = (f"Netz Ø {np.mean(self.t_net) * 1000:.1f} ms für {self.k} Pfade, Gründe: "
                     + ", ".join(f"{g} {n}" for g, n in self.gruende.items())) if self.t_net else "nichts geändert"
             self.get_logger().info(f"{self.n_scans} Scans, {len(self.t_net)}-mal neu berechnet ({netz}), "
-                                   f"Ziel im Fahrzeugframe ({goal[0]:+.2f}, {goal[1]:+.2f}) m")
+                                   f"Ziel im Fahrzeugframe ({goal[0]:+.2f}, {goal[1]:+.2f}) m, "
+                                   f"gewählter Pfad: {self.gewaehlt}")
             self.t_net, self.t_last_log, self.n_scans, self.gruende = [], time.time(), 0, {}
+
+    def auswaehlen(self, wege, pkg):
+        """Nummer des gewählten Pfads oder None. Ein Fehler in der Auswahl hält den Node nicht an."""
+        if self.waehle is None:
+            return None
+        try:
+            i = self.waehle(wege, pkg)
+            if i is None:
+                return None
+            if not 0 <= int(i) < len(wege):
+                raise ValueError(f"Nummer {i} gibt es nicht, nur 0 bis {len(wege) - 1}")
+            return int(i)
+        except Exception as e:
+            self.get_logger().error(f"Auswahl fehlgeschlagen, kein Pfad gewählt: {type(e).__name__}: {e}",
+                                    throttle_duration_sec=2.0)
+            return None
 
     def neu_noetig(self, pkg):
         """Grund für neue Pfade oder None. Verglichen wird immer mit der letzten Berechnung, nicht mit dem letzten
@@ -180,15 +218,18 @@ class PfadeNode(Collector):
         arr = MarkerArray(markers=[self.clear_marker()])
         life = Duration(sec=1)          # alte Pfade verschwinden, wenn der Node stoppt
         for i, w in enumerate(wege):
+            dick = i == self.gewaehlt
+            z = 0.07 if dick else 0.05  # der gewählte liegt über den anderen
             m = Marker()
             m.header.frame_id = ODOM_FRAME
             m.header.stamp = self.scan.header.stamp
-            m.ns, m.id, m.type, m.action = "fm_paths", i, Marker.LINE_STRIP, Marker.ADD
+            m.ns, m.id, m.type, m.action = "fm_auswahl" if dick else "fm_paths", i, Marker.LINE_STRIP, Marker.ADD
             m.pose.orientation.w = 1.0
-            m.scale.x = 0.02
-            m.color.r, m.color.g, m.color.b, m.color.a = 0.2, 0.6, 1.0, 0.8
+            m.scale.x = 0.06 if dick else 0.02
+            m.color.r, m.color.g, m.color.b, m.color.a = 0.2, 0.6, 1.0, (1.0 if dick else 0.3)
             m.lifetime = life
-            m.points = [Point(x=float(start[0]), y=float(start[1]), z=0.05)] + [Point(x=float(x), y=float(y), z=0.05) for x, y in w]
+            m.points = [Point(x=float(start[0]), y=float(start[1]), z=z)]
+            m.points += [Point(x=float(x), y=float(y), z=z) for x, y in w]
             arr.markers.append(m)
         g = Marker()                    # Ziel, wie das Netz es sieht (Fahrzeugframe)
         g.header.frame_id = VEHICLE_FRAME
@@ -215,14 +256,17 @@ def main():
                    help="Startrauschen: fester Wert (Standard 0) = gleiches Rauschen bei jedem Scan, der Pfad ändert "
                         "sich nur mit Scan und Ziel. -1 = bei jedem Scan neues Rauschen (Pfad springt, zeigt die Streuung)")
     p.add_argument("--immer", action="store_true", help="bei jedem Scan neue Pfade, auch wenn sich nichts geändert hat")
+    p.add_argument("--auswahl", default=STANDARD_AUSWAHL, metavar="NAME",
+                   help=f"welcher Pfad genommen wird: auswahl/<NAME>.py (Standard: {STANDARD_AUSWAHL})")
     args = p.parse_args()
+    waehle = lade_auswahl(args.auswahl)
 
     mod = load_model_module(args.model)
     model, cfg = mod.load_model(args.model)
     rclpy.init()
-    node = PfadeNode(mod, model, cfg, args.model, args.k, args.goal, args.seed, args.immer)
+    node = PfadeNode(mod, model, cfg, args.model, args.k, args.goal, args.seed, args.immer, waehle)
     seed_txt = f"Seed {args.seed} (fest)" if args.seed >= 0 else "Seed neu je Scan"
-    node.get_logger().info(f"Modell {args.model}, K = {args.k}, {seed_txt}. Sendet Pfade auf /fm_paths, kein /cmd_vel.")
+    node.get_logger().info(f"Modell {args.model}, K = {args.k}, {seed_txt}, Auswahl {args.auswahl}. Sendet Pfade auf /fm_paths, kein /cmd_vel.")
     try:
         while rclpy.ok():
             rclpy.spin_once(node, timeout_sec=0.05)

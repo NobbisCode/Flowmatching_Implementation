@@ -114,6 +114,7 @@ Visualization Manager:
       Enabled: true
       Namespaces:
         fm_paths: true
+        fm_auswahl: true
         fm_goal_base: true
         fm_lidar_netz: true
       Topic:

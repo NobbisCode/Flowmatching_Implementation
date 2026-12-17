@@ -1,0 +1,36 @@
+# Auswahl: welcher der K vorgeschlagenen Pfade wird genommen?
+
+Eine Datei pro Regel. Zurzeit gibt es nur den Platzhalter `zufall.py`.
+
+## Eigene Regel einbauen
+
+1. Datei anlegen, z. B. `auswahl/meine_regel.py`, mit dieser Funktion:
+
+   ```python
+   def waehle(wege, paket):
+       return 0        # Nummer des gewählten Pfads, 0 bis K-1. None = kein Pfad ist geeignet
+   ```
+
+2. Auf dem Roboter starten mit `./fm_paths.sh --k 10 --auswahl meine_regel`, oder vom PC mit
+   `start_fm --k 10 --auswahl meine_regel` (vorher `start_fm stop`, sonst läuft das alte Netz weiter).
+3. Soll sie immer gelten: `STANDARD_AUSWAHL` in `collector/fm_pfade_node.py` ändern.
+
+## Was die Funktion bekommt
+
+Sie wird jedes Mal aufgerufen, wenn das Netz neue Pfade vorschlägt (beim Fahren bis zu rund 9-mal pro Sekunde), im Stand also
+nicht. Dazwischen bleibt die letzte Auswahl stehen.
+
+| Eingang | Inhalt |
+|---|---|
+| `wege` | `[K, 20, 2]`, x (vorne) und y (links) in m im Fahrzeugframe `base_link`. Der Roboter steht bei (0, 0), dieser Startpunkt ist nicht enthalten |
+| `paket["goal"]` | Ziel `[2]` in m im Fahrzeugframe |
+| `paket["ranges_grid"]` | Lidar-Scan in m, Aufbau siehe `scan_to_grid` in `collector/fm_collect.py` |
+| `paket["lidar"]` | Lidar, wie ihn das Netz sieht. `netz_punkte(...)` in `collector/fm_pfade_node.py` macht daraus Punkte in m |
+| `paket["v"]`, `paket["w"]` | Tempo in m/s und Drehung in rad/s |
+| `paket["odom_pose"]` | Roboterlage `[x, y, yaw]` im Frame `odom`, z. B. um mit dem zuletzt gewählten Pfad zu vergleichen |
+
+`wege` und `paket` nicht verändern. Zwischenwerte (z. B. die letzte Auswahl) kann sich die Datei in einer globalen
+Variable merken. Wirft die Funktion einen Fehler oder gibt sie eine ungültige Nummer zurück, steht das im Log, und es
+wird kein Pfad ausgewählt.
+
+In RViz ist der gewählte Pfad dick und deckend, die anderen sind dünn und blass. Der Roboter fährt den Pfad nicht.
