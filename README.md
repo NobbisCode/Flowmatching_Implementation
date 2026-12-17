@@ -16,6 +16,9 @@ Drei Terminals. Der Roboter fährt dabei **nicht**, es werden nur Pfade angezeig
 
 - `fmlaunch` ist ein Alias in `~/.bashrc` auf dem Roboter: `scoutlaunch` mit `slam_params:=…/config/slam_fast.yaml`.
   Ohne Alias geht auch `scoutlaunch`.
+- Alternative SLAM-Einstellung `config/slam_fast_karte5s.yaml` (wie `slam_fast.yaml`, Karte nur alle 5 s gezeichnet, damit die
+  Position bei langen Fahrten nicht nachhängt). Statt `fmlaunch` starten mit:
+  `scoutlaunch slam_params:=$HOME/fm_ws/src/Flowmatching_Implementation/config/slam_fast_karte5s.yaml`
 - `./fm_paths.sh` sourct ROS und startet `collector/fm_pfade_node.py` mit dem Python aus `~/fm_ws/venv` (dort ist
   torch installiert). Optionen: `--k 10` (mehrere Pfade, Standard 1), `--seed -1` (neues Rauschen je Scan, Standard fester Seed 0), `--goal 1.5 0.0` (festes Ziel ohne RViz),
   `--model FMModell/<ordner>`.
