@@ -6,7 +6,8 @@ Zu jedem neuen Scan:
      Fahrzeugframe base_link
   2. K Pfade ziehen (Standard: FMModell/08_mix_v2_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
   3. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Frame base_link, Zeitstempel des Scans)
-     Dazu gelbe Punkte (Namespace fm_lidar_netz): der Lidar, wie ihn das Netz sieht, also ein Punkt pro Sektor
+     Dazu gelbe Punkte (Namespace fm_lidar_netz): der Lidar, wie ihn das Netz sieht, also ein Punkt pro Sektor.
+     Die gelben Punkte kommen auch ohne Ziel, dann ohne Pfade.
 
     ./fm_paths.sh [--k 1] [--seed 0] [--model FMModell/<ordner>] [--goal X Y]   # kurz, aus dem Repo-Ordner
 
@@ -27,10 +28,11 @@ from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Point
 from visualization_msgs.msg import Marker, MarkerArray
 
-from fm_collect import DEFAULT_MODEL, MIN_RANGE, VEHICLE_FRAME, Collector
+from fm_collect import DEFAULT_MODEL, MIN_RANGE, VEHICLE_FRAME, Collector, lidar_features, scan_to_grid
 from fm_netz_test import load_model_module
 
 
+LIDAR_Z = 0.12      # m, Höhe der gelben Punkte in RViz: über dem roten /scan (Lidar sitzt auf 0,08 m)
 LIDAR_X = 0.074     # m, Lidar vor der Fahrzeugmitte (TF base_link -> laser_frame, wie im Training)
 
 
@@ -52,17 +54,13 @@ class PfadeNode(Collector):
         self.seed = seed                # >= 0: immer dasselbe Startrauschen; < 0: bei jedem Scan neues
         self.pub = self.create_publisher(MarkerArray, "/fm_paths", 10)
         self.n_done, self.t_net, self.t_last_log = 0, [], time.time()
-        self.showing = False
 
     def step(self):
         """Zum neuesten Scan Pfade ziehen und senden."""
         pkg, reason = self.package_for_scan(self.cfg, self.model_dir)
         if pkg is None:
-            if self.showing:     # Sicherheit: alte Pfade sofort aus RViz nehmen, nicht erst nach 1 s
-                clear = Marker()
-                clear.action = Marker.DELETEALL
-                self.pub.publish(MarkerArray(markers=[clear]))
-                self.showing = False
+            # Sicherheit: DELETEALL nimmt alte Pfade sofort aus RViz, nicht erst nach 1 s
+            self.pub.publish(MarkerArray(markers=[self.clear_marker()] + self.lidar_markers(self.scan_lidar())))
             self.get_logger().info(f"Kein Paket, keine Pfade: {reason}", throttle_duration_sec=5.0)
             return
         t0 = time.perf_counter()
@@ -71,7 +69,6 @@ class PfadeNode(Collector):
         self.t_net.append(time.perf_counter() - t0)
         goal = pkg["goal"]
         self.publish(wege, goal, pkg["lidar"])
-        self.showing = True
         self.n_done += 1
         if time.time() - self.t_last_log >= 5.0:
             self.get_logger().info(
@@ -79,11 +76,35 @@ class PfadeNode(Collector):
                 f"Ziel im Fahrzeugframe ({goal[0]:+.2f}, {goal[1]:+.2f}) m")
             self.t_net, self.t_last_log = [], time.time()
 
+    @staticmethod
+    def clear_marker():
+        m = Marker()
+        m.action = Marker.DELETEALL
+        return m
+
+    def scan_lidar(self):
+        """Netz-Eingang lidar zum neuesten Scan, auch ohne Ziel (gleiche Aufbereitung wie im Paket)."""
+        s = self.scan
+        grid = scan_to_grid(s.ranges, s.angle_min, s.angle_increment, s.range_min, s.range_max)
+        return lidar_features(grid, int(self.cfg["lidar_bins"]), self.cfg["lidar_encoding"])
+
+    def lidar_markers(self, lidar):
+        """Gelbe Punkte: Lidar, wie ihn das Netz sieht. Leere Liste bei anderer Kodierung als "inverse"."""
+        if self.cfg["lidar_encoding"] != "inverse":
+            return []
+        q = Marker()
+        q.header.frame_id = VEHICLE_FRAME
+        q.header.stamp = self.scan.header.stamp
+        q.ns, q.id, q.type, q.action = "fm_lidar_netz", 0, Marker.POINTS, Marker.ADD
+        q.pose.orientation.w = 1.0
+        q.scale.x = q.scale.y = 0.05
+        q.color.r, q.color.g, q.color.b, q.color.a = 1.0, 0.85, 0.0, 1.0
+        q.lifetime = Duration(sec=1)
+        q.points = [Point(x=float(x), y=float(y), z=LIDAR_Z) for x, y in netz_punkte(lidar, self.cfg["lidar_bins"])]
+        return [q]
+
     def publish(self, wege, goal, lidar):
-        arr = MarkerArray()
-        clear = Marker()
-        clear.action = Marker.DELETEALL
-        arr.markers.append(clear)
+        arr = MarkerArray(markers=[self.clear_marker()])
         life = Duration(sec=1)          # alte Pfade verschwinden, wenn der Node stoppt
         for i, w in enumerate(wege):
             m = Marker()
@@ -107,18 +128,7 @@ class PfadeNode(Collector):
         g.color.r, g.color.g, g.color.b, g.color.a = 0.2, 0.6, 1.0, 0.4
         g.lifetime = life
         arr.markers.append(g)
-        if self.cfg["lidar_encoding"] == "inverse":
-            q = Marker()                # Lidar, wie ihn das Netz sieht
-            q.header.frame_id = VEHICLE_FRAME
-            q.header.stamp = self.scan.header.stamp
-            q.ns, q.id, q.type, q.action = "fm_lidar_netz", 0, Marker.POINTS, Marker.ADD
-            q.pose.orientation.w = 1.0
-            q.scale.x = q.scale.y = 0.05
-            q.color.r, q.color.g, q.color.b, q.color.a = 1.0, 0.85, 0.0, 1.0
-            q.lifetime = life
-            q.points = [Point(x=float(x), y=float(y), z=0.06)
-                        for x, y in netz_punkte(lidar, self.cfg["lidar_bins"])]
-            arr.markers.append(q)
+        arr.markers += self.lidar_markers(lidar)
         self.pub.publish(arr)
 
 

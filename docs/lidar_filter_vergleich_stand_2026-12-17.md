@@ -29,5 +29,5 @@ Sprung = Abstand zwischen den Endpunkten desselben Pfads in zwei aufeinanderfolg
 
 ## Anzeige
 
-`fm_pfade_node.py` sendet zusätzlich gelbe Punkte (Namespace `fm_lidar_netz` auf `/fm_paths`): der Netz-Eingang, ein
+`fm_pfade_node.py` sendet zusätzlich gelbe Punkte (Namespace `fm_lidar_netz` auf `/fm_paths`): der Netz-Eingang (auch ohne Ziel), ein
 Punkt pro 1°-Sektor mit Echo, in der Sektormitte.
