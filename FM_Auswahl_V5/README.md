@@ -4,8 +4,8 @@ Eine Datei pro Regel:
 
 | Regel | Was sie tut |
 |---|---|
-| `zufall` (Standard) | Platzhalter, wählt zufällig |
-| `v5` | Wirft Pfade mit Kollision oder durch nicht einsehbare Bereiche raus und bewertet den Rest (Zielfortschritt, Abstand, Glattheit, Anfangsrichtung). Kern in `fm_auswahl/pruefung.py`, `v5.py` ist nur der Anschluss |
+| `zufall` | Platzhalter, wählt zufällig |
+| `v5` (Standard) | Wirft Pfade mit Kollision oder durch nicht einsehbare Bereiche raus und bewertet den Rest (Zielfortschritt, Abstand, Glattheit, Anfangsrichtung). Kern in `fm_auswahl/pruefung.py`, `v5.py` ist nur der Anschluss |
 
 Statusworte von `v5` im Log: `OK`, `COLLISION` (näher als 0,472 m an einem Lidar-Punkt, ab Fahrzeugmitte), `UNKNOWN` (nicht
 einsehbar), `GAP` (Sprung im Pfad), `STOP` (Pfad oder Ziel näher als 0,15 m, sperrt alle Pfade).
@@ -16,7 +16,7 @@ einsehbar), `GAP` (Sprung im Pfad), `STOP` (Pfad oder Ziel näher als 0,15 m, sp
 Solange `Config()`, `scan_cloud(...)` und `select(...)` gleich aufgerufen werden, muss `v5.py` nicht angepasst werden.
 
 `fm_auswahl/integration.py`, `start.sh` und `tests/check.py` passen nur zum Node vor dem 17.12.2026 und laufen mit dem heutigen
-nicht. Gestartet wird mit `start_fm --k 10 --auswahl v5`.
+nicht. Gestartet wird mit `start_fm`, V5 ist der Standard.
 
 ## Eigene Regel einbauen
 
