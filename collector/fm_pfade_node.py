@@ -4,8 +4,10 @@
 Zu jedem neuen Scan:
   1. Paket vom Collector (collector/fm_collect.py): lidar [720], cond [4], Ziel von /fm_goal schon im
      Fahrzeugframe base_link
-  2. K Pfade ziehen (Standard: FMModell/08_mix_v2_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
-  3. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Frame base_link, Zeitstempel des Scans)
+  2. Nur wenn sich etwas geändert hat (Ziel, Bewegung, Tempo oder Lidar, siehe neu_noetig): K Pfade ziehen. Sonst bleiben
+     die letzten Pfade stehen, fest am Boden (Frame odom). Mit --immer wird bei jedem Scan neu gezogen.
+     Modell (Standard: FMModell/08_mix_v2_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
+  3. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Zeitstempel des Scans)
      Dazu gelbe Punkte (Namespace fm_lidar_netz): der Lidar, wie ihn das Netz sieht, also ein Punkt pro Sektor.
      Die gelben Punkte kommen auch ohne Ziel, dann ohne Pfade.
 
@@ -32,6 +34,7 @@ from fm_collect import DEFAULT_MODEL, MIN_RANGE, VEHICLE_FRAME, Collector, lidar
 from fm_netz_test import load_model_module
 
 
+ODOM_FRAME = "odom"
 LIDAR_Z = 0.12      # m, Höhe der gelben Punkte in RViz: über dem roten /scan (Lidar sitzt auf 0,08 m)
 LIDAR_X = 0.074     # m, Lidar vor der Fahrzeugmitte (TF base_link -> laser_frame, wie im Training)
 
@@ -47,34 +50,103 @@ def netz_punkte(lidar, bins):
     return np.stack([LIDAR_X + r * np.cos(a), r * np.sin(a)], axis=-1)
 
 
+# Wann neue Pfade nötig sind, verglichen mit dem Zeitpunkt der letzten Berechnung
+NEU_WEG = 0.03              # m gefahren
+NEU_DREHUNG = np.radians(2.0)
+NEU_ZIEL = 0.03             # m, Ziel im Fahrzeugframe verschoben (Klick, SLAM-Korrektur)
+NEU_V, NEU_W = 0.05, 0.1    # m/s, rad/s: Tempo ist auch ein Netz-Eingang (wichtig beim Anhalten)
+# Lidar: so viele Sektoren nebeneinander müssen sich in 2 Scans nacheinander geändert haben. Im Stand gemessen
+# (17.12.2026): Rauschen ergibt höchstens 3, ein 10 cm breites Hindernis in 1,5 m Abstand 4.
+LIDAR_SEKTOREN, LIDAR_SCANS = 4, 2
+LIDAR_TOLERANZ = 0.15       # m
+LIDAR_WEITE = 3.0           # m, weiter entfernte Änderungen zählen nicht (Pfade sind höchstens 2 m lang)
+
+
+def lidar_aenderung(alt, neu, bins):
+    """Längste Gruppe benachbarter Sektoren, in denen etwas dazugekommen oder verschwunden ist.
+    Kanten flackern zwischen zwei Abständen, deshalb zählt auch, was in +-2 Nachbarsektoren vorkommt."""
+    a, b = MIN_RANGE / np.maximum(alt[:bins], 1e-6), MIN_RANGE / np.maximum(neu[:bins], 1e-6)
+
+    def fehlt(x, y):        # Abstand x kommt in y an dieser Stelle nicht vor
+        n = np.stack([np.roll(y, k) for k in range(-2, 3)])
+        return (x < LIDAR_WEITE) & ((x < n.min(0) - LIDAR_TOLERANZ) | (x > n.max(0) + LIDAR_TOLERANZ))
+
+    g = fehlt(a, b) | fehlt(b, a)
+    if g.all():
+        return bins
+    longest = count = 0
+    for x in np.roll(g, -int(np.argmin(g))):    # bei einem unveränderten Sektor anfangen (Ring)
+        count = count + 1 if x else 0
+        longest = max(longest, count)
+    return longest
+
+
 class PfadeNode(Collector):
-    def __init__(self, mod, model, cfg, model_dir, k, fixed_goal=None, seed=0):
+    def __init__(self, mod, model, cfg, model_dir, k, fixed_goal=None, seed=0, immer=False):
         super().__init__("fm_pfade", fixed_goal)
         self.mod, self.model, self.cfg, self.model_dir, self.k = mod, model, cfg, model_dir, k
         self.seed = seed                # >= 0: immer dasselbe Startrauschen; < 0: bei jedem Scan neues
         self.pub = self.create_publisher(MarkerArray, "/fm_paths", 10)
+        self.immer = immer
         self.n_done, self.t_net, self.t_last_log = 0, [], time.time()
+        self.ref = None                 # Paket der letzten Berechnung, None = keine gültigen Pfade
+        self.wege_odom = None           # letzte Pfade [K, 20, 2] und ihr Start [2] im Frame odom
+        self.n_lidar = 0                # Scans in Folge mit geändertem Lidar
+        self.n_scans, self.gruende = 0, {}      # fürs Log
 
     def step(self):
         """Zum neuesten Scan Pfade ziehen und senden."""
         pkg, reason = self.package_for_scan(self.cfg, self.model_dir)
         if pkg is None:
+            self.ref = None
             # Sicherheit: DELETEALL nimmt alte Pfade sofort aus RViz, nicht erst nach 1 s
             self.pub.publish(MarkerArray(markers=[self.clear_marker()] + self.lidar_markers(self.scan_lidar())))
             self.get_logger().info(f"Kein Paket, keine Pfade: {reason}", throttle_duration_sec=5.0)
             return
-        t0 = time.perf_counter()
-        seed = self.seed if self.seed >= 0 else self.n_done
-        wege = self.mod.ziehen(self.model, self.cfg, pkg["lidar"], pkg["cond"], k=self.k, seed=seed)
-        self.t_net.append(time.perf_counter() - t0)
+        self.n_scans += 1
+        grund = self.neu_noetig(pkg)
+        if grund:
+            t0 = time.perf_counter()
+            seed = self.seed if self.seed >= 0 else self.n_done
+            wege = self.mod.ziehen(self.model, self.cfg, pkg["lidar"], pkg["cond"], k=self.k, seed=seed)
+            self.t_net.append(time.perf_counter() - t0)
+            x, y, yaw = pkg["odom_pose"]
+            c, s = np.cos(yaw), np.sin(yaw)
+            self.wege_odom = wege @ np.array([[c, s], [-s, c]]) + [x, y], (x, y)
+            self.ref, self.n_lidar = pkg, 0
+            self.gruende[grund] = self.gruende.get(grund, 0) + 1
+            self.n_done += 1
         goal = pkg["goal"]
-        self.publish(wege, goal, pkg["lidar"])
-        self.n_done += 1
+        self.publish(goal, pkg["lidar"])
         if time.time() - self.t_last_log >= 5.0:
-            self.get_logger().info(
-                f"{self.n_done} Pakete, Netz Ø {np.mean(self.t_net) * 1000:.1f} ms für {self.k} Pfade, "
-                f"Ziel im Fahrzeugframe ({goal[0]:+.2f}, {goal[1]:+.2f}) m")
-            self.t_net, self.t_last_log = [], time.time()
+            netz = (f"Netz Ø {np.mean(self.t_net) * 1000:.1f} ms für {self.k} Pfade, Gründe: "
+                    + ", ".join(f"{g} {n}" for g, n in self.gruende.items())) if self.t_net else "nichts geändert"
+            self.get_logger().info(f"{self.n_scans} Scans, {len(self.t_net)}-mal neu berechnet ({netz}), "
+                                   f"Ziel im Fahrzeugframe ({goal[0]:+.2f}, {goal[1]:+.2f}) m")
+            self.t_net, self.t_last_log, self.n_scans, self.gruende = [], time.time(), 0, {}
+
+    def neu_noetig(self, pkg):
+        """Grund für neue Pfade oder None. Verglichen wird immer mit der letzten Berechnung, nicht mit dem letzten
+        Scan: So lösen auch langsame Änderungen irgendwann aus."""
+        ref = self.ref
+        if self.immer:
+            return "immer"
+        if ref is None:
+            return "Start"
+        d = pkg["odom_pose"] - ref["odom_pose"]
+        if np.hypot(d[0], d[1]) > NEU_WEG or abs((d[2] + np.pi) % (2 * np.pi) - np.pi) > NEU_DREHUNG:
+            return "Bewegung"
+        if np.hypot(*(pkg["goal"] - ref["goal"])) > NEU_ZIEL:
+            return "Ziel"
+        if abs(pkg["v"] - ref["v"]) > NEU_V or abs(pkg["w"] - ref["w"]) > NEU_W:
+            return "Tempo"
+        if self.cfg["lidar_encoding"] != "inverse":
+            return "immer"              # Vergleich unten kennt nur diese Kodierung
+        if lidar_aenderung(ref["lidar"], pkg["lidar"], self.cfg["lidar_bins"]) >= LIDAR_SEKTOREN:
+            self.n_lidar += 1
+        else:
+            self.n_lidar = 0
+        return "Lidar" if self.n_lidar >= LIDAR_SCANS else None
 
     @staticmethod
     def clear_marker():
@@ -103,19 +175,20 @@ class PfadeNode(Collector):
         q.points = [Point(x=float(x), y=float(y), z=LIDAR_Z) for x, y in netz_punkte(lidar, self.cfg["lidar_bins"])]
         return [q]
 
-    def publish(self, wege, goal, lidar):
+    def publish(self, goal, lidar):
+        wege, start = self.wege_odom
         arr = MarkerArray(markers=[self.clear_marker()])
         life = Duration(sec=1)          # alte Pfade verschwinden, wenn der Node stoppt
         for i, w in enumerate(wege):
             m = Marker()
-            m.header.frame_id = VEHICLE_FRAME
+            m.header.frame_id = ODOM_FRAME
             m.header.stamp = self.scan.header.stamp
             m.ns, m.id, m.type, m.action = "fm_paths", i, Marker.LINE_STRIP, Marker.ADD
             m.pose.orientation.w = 1.0
             m.scale.x = 0.02
             m.color.r, m.color.g, m.color.b, m.color.a = 0.2, 0.6, 1.0, 0.8
             m.lifetime = life
-            m.points = [Point(x=0.0, y=0.0, z=0.05)] + [Point(x=float(x), y=float(y), z=0.05) for x, y in w]
+            m.points = [Point(x=float(start[0]), y=float(start[1]), z=0.05)] + [Point(x=float(x), y=float(y), z=0.05) for x, y in w]
             arr.markers.append(m)
         g = Marker()                    # Ziel, wie das Netz es sieht (Fahrzeugframe)
         g.header.frame_id = VEHICLE_FRAME
@@ -141,12 +214,13 @@ def main():
     p.add_argument("--seed", type=int, default=0,
                    help="Startrauschen: fester Wert (Standard 0) = gleiches Rauschen bei jedem Scan, der Pfad ändert "
                         "sich nur mit Scan und Ziel. -1 = bei jedem Scan neues Rauschen (Pfad springt, zeigt die Streuung)")
+    p.add_argument("--immer", action="store_true", help="bei jedem Scan neue Pfade, auch wenn sich nichts geändert hat")
     args = p.parse_args()
 
     mod = load_model_module(args.model)
     model, cfg = mod.load_model(args.model)
     rclpy.init()
-    node = PfadeNode(mod, model, cfg, args.model, args.k, args.goal, args.seed)
+    node = PfadeNode(mod, model, cfg, args.model, args.k, args.goal, args.seed, args.immer)
     seed_txt = f"Seed {args.seed} (fest)" if args.seed >= 0 else "Seed neu je Scan"
     node.get_logger().info(f"Modell {args.model}, K = {args.k}, {seed_txt}. Sendet Pfade auf /fm_paths, kein /cmd_vel.")
     try:

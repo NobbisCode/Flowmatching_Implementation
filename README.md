@@ -37,7 +37,9 @@ RViz schließen beendet nur die Anzeige, der Roboter läuft weiter. Einmalig ein
 - Jeder Start beginnt mit einer neuen Karte. RViz danach schließen und neu öffnen.
 - `./fm_paths.sh` sourct ROS und startet `collector/fm_pfade_node.py` mit dem Python aus `~/fm_ws/venv` (dort ist
   torch installiert). Optionen: `--k 10` (mehrere Pfade, Standard 1), `--seed -1` (neues Rauschen je Scan, Standard fester Seed 0), `--goal 1.5 0.0` (festes Ziel ohne RViz),
-  `--model FMModell/<ordner>`.
+  `--model FMModell/<ordner>`, `--immer` (bei jedem Scan neu rechnen).
+- Neue Pfade werden nur berechnet, wenn sich Ziel, Roboterposition, Tempo oder Lidar geändert haben. Im Stand bleiben sie
+  stehen. Schwellen stehen oben in `collector/fm_pfade_node.py`, die Gründe im Log.
 - Nur **eine** Instanz von `fmlaunch` starten, sonst laufen zwei SLAM-Knoten und die Karte flackert.
 
 ## Inhalt
