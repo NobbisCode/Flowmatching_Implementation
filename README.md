@@ -16,8 +16,15 @@ start_fm status     # zeigen, was auf dem Roboter läuft
 start_fm stop       # beenden, was start_fm auf dem Roboter gestartet hat
 ```
 
-RViz schließen beendet nur die Anzeige, der Roboter läuft weiter. Einmalig einrichten (im Repo-Ordner):
-`ln -s "$PWD/start_fm.sh" ~/.local/bin/start_fm`. Braucht SSH per Schlüssel zum Host `robot` aus `~/.ssh/config`.
+RViz schließen beendet nur die Anzeige, der Roboter läuft weiter.
+
+- **Ohne Einrichtung** geht auch `./start_fm.sh` im Repo-Ordner. Es fragt bei jedem Aufruf nach dem Roboter-Passwort (Benutzer
+  `ccps`). Beim allerersten Verbinden fragt SSH, ob es dem Roboter vertrauen soll: `yes` eingeben.
+- **Damit `start_fm` in jedem Ordner geht**, einmalig im Repo-Ordner, danach ein neues Terminal öffnen:
+  `mkdir -p ~/.local/bin && ln -s "$PWD/start_fm.sh" ~/.local/bin/start_fm`
+- **Ohne Passwort (optional):** einmalig `[ -f ~/.ssh/id_ed25519 ] || ssh-keygen -t ed25519`, dann `ssh-copy-id ccps@192.168.2.90`.
+- Andere Roboter-Adresse: `FM_ROBOT=ccps@<adresse> start_fm`.
+- Alle nutzen auf dem Roboter denselben Benutzer: `start_fm stop` beendet auch, was andere mit `start_fm` gestartet haben.
 
 **Oder einzeln von Hand, in drei Terminals:**
 

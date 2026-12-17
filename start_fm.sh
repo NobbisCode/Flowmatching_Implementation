@@ -11,7 +11,11 @@
 # Logs auf dem Roboter: ~/scoutlaunch.log, ~/fm_pfade.log
 set -eo pipefail
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-ROBOT="${FM_ROBOT:-robot}"      # Name aus ~/.ssh/config
+# Ziel: FM_ROBOT, sonst der Host "robot" aus ~/.ssh/config, sonst die feste Adresse
+ROBOT="${FM_ROBOT:-robot}"
+if [ "$ROBOT" = robot ] && [ "$(ssh -G robot 2>/dev/null | awk '$1 == "hostname" {print $2}')" = robot ]; then
+    ROBOT="ccps@192.168.2.90"
+fi
 
 AKTION=start
 case "${1:-}" in start|stop|status) AKTION="$1"; shift ;; esac
@@ -22,8 +26,8 @@ if [ "$AKTION" = start ] && pgrep -f "rviz2 -d .*scout\.rviz|fm_dashboard\.py" >
     exit 1
 fi
 
-echo "==> Verbinde mit dem Roboter ($ROBOT) ..."
-ssh -o BatchMode=yes -o ConnectTimeout=10 "$ROBOT" "bash -s -- $AKTION $(printf '%q ' "$@")" <<'ROBOTER'
+echo "==> Verbinde mit dem Roboter ($ROBOT) ... (ohne SSH-Schlüssel jetzt das Roboter-Passwort eingeben)"
+ssh -o ConnectTimeout=10 "$ROBOT" "bash -s -- $AKTION $(printf '%q ' "$@")" <<'ROBOTER'
 AKTION="$1"; shift
 REPO="$HOME/fm_ws/src/Flowmatching_Implementation"
 SW_PID="$HOME/fmlaunch.pid"; NETZ_PID="$HOME/fm_pfade.pid"
