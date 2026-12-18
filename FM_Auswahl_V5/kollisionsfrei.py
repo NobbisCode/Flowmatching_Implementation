@@ -1,28 +1,29 @@
 """Auswahl „kollisionsfrei“: nimmt den Pfad, der laut Lidar kollisionsfrei ist und dem Ziel am nächsten kommt.
 
-Lockerer als V5. Die einzige Prüfung ist dieselbe Kollisionsprüfung wie in V5 (Kreis mit Radius 0,472 m um die
-Fahrzeugmitte, entlang des ganzen Pfads ab (0, 0), gegen alle Lidar-Punkte, `points_distance` aus fm_auswahl/pruefung.py).
-Weggelassen gegenüber V5:
-  - Sicht (UNKNOWN): Bereiche, die der Lidar nicht sieht, sperren den Pfad nicht mehr
-  - Stopp-Veto: ein kurzer Pfad sperrt nicht mehr alle anderen
-  - Bewertung mit vier Gewichten: unter den freien Pfaden zählt nur, wie nah der Endpunkt dem Ziel kommt
+Kollisionsprüfung mit dem Rechteck des Roboters statt mit einem Kreis:
+  - Umriss 548 x 480 mm (Datenblatt, mit Rädern), rundum RAND = 5 cm dazu
+  - Das Rechteck fährt den Pfad ab (0, 0) ab und zeigt dabei in Fahrtrichtung (Tangente des Pfads). Rückwärts zählt
+    wie vorwärts, das Rechteck ist symmetrisch. Je gerades Stück ist die überstrichene Fläche ein verlängertes Rechteck.
+  - Pfadpunkte, die weniger als MIN_STUECK = 2 cm vom vorigen entfernt sind, werden übersprungen. Am Pfadende zittert
+    das Netz im Millimeterbereich; das wären sonst Drehungen auf der Stelle, die es nicht gibt (Fehler < 2 cm < RAND)
+  - Ändert sich die Richtung (am Start gegenüber der jetzigen Ausrichtung oder an einem Knick), wird das Drehen auf der
+    Stelle in Schritten von höchstens DREH_SCHRITT = 15° mitgeprüft (Fehler an den Ecken < 4 mm)
+  - Kollision: ein Lidar-Punkt liegt in einem der Rechtecke
+Unter den freien Pfaden gewinnt der, dessen Endpunkt dem Ziel am nächsten liegt.
 
-Wie in v5.py werden Lidar-Punkte im Roboterumriss vorher entfernt.
+Keine Sichtprüfung, kein Stopp-Veto, keine Gewichte (anders als V5).
+Lidar-Punkte im Roboterumriss (548 x 480 mm, ohne Rand) werden vorher entfernt: das sind Treffer am eigenen Aufbau.
 Schnittstelle: README.md in diesem Ordner.
 """
 
-import sys
-from pathlib import Path
-
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "fm_auswahl"))
-from pruefung import points_distance
-
-RADIUS = 0.472              # m ab Fahrzeugmitte, wie Config().radius in pruefung.py (V5)
+HALB_LAENGE, HALB_BREITE = 0.548 / 2, 0.480 / 2     # m, Scout Mini mit Rädern (Datenblatt)
+RAND = 0.05                 # m, Sicherheitsabstand rundum
+DREH_SCHRITT = np.radians(15.0)    # Lücke zwischen zwei Drehschritten an den Ecken < 4 mm, weit unter RAND
+MIN_STUECK = 0.02           # m, Pfadpunkte näher am vorigen werden übersprungen (Zittern am Pfadende, < RAND)
 LASER = (0.074, 0.0)        # m: Lidar im Fahrzeugframe (wie in v5.py)
 MAX_RANGE = 12.0            # m
-HALB_LAENGE, HALB_BREITE = 0.306, 0.290     # m, halber Umriss des Scout Mini (612 x 580 mm)
 
 
 def lidar_punkte(ranges_grid):
@@ -35,24 +36,72 @@ def lidar_punkte(ranges_grid):
     return xy[~im_roboter]
 
 
-def abstaende(wege, punkte):
-    """Kleinster Abstand jedes Pfads (ab (0, 0)) zu den Lidar-Punkten, [K] in m. Ohne Punkte: inf."""
+def rechtecke(weg):
+    """Pfad [20, 2] -> Rechtecke [R, 5] (Mitte x, Mitte y, Richtung, halbe Länge, halbe Breite), zusammen genau die
+    Fläche, die der Roboter (mit RAND) überstreicht, ab (0, 0) mit Richtung 0.
+    Gerades Stück: der Roboter zeigt in Fahrtrichtung, die überstrichene Fläche ist also ein um die Stücklänge
+    verlängertes Rechteck. Richtungswechsel: Drehen auf der Stelle, Zwischenlagen in Schritten von DREH_SCHRITT."""
+    hl, hb = HALB_LAENGE + RAND, HALB_BREITE + RAND
+    p = [np.zeros(2)]
+    for q in np.asarray(weg, float):
+        if np.hypot(*(q - p[-1])) >= MIN_STUECK:
+            p.append(q)
+    p = np.array(p)
+    if len(p) < 2:
+        return np.array([[0.0, 0.0, 0.0, hl, hb]])
+    d = np.diff(p, axis=0)
+    laenge = np.hypot(d[:, 0], d[:, 1])
+    a = p[:-1]
+    # Richtung je Stück; vorwärts und rückwärts gleich (Periode pi), jeweils die nächste zur vorigen Richtung
+    yaw = np.unwrap(np.r_[0.0, np.arctan2(d[:, 1], d[:, 0])], period=np.pi)
+    m = a + d / 2
+    out = [np.array([[0.0, 0.0, 0.0, hl, hb]]),
+           np.column_stack([m, yaw[1:], hl + laenge / 2, np.full(len(m), hb)])]
+    # Zwischenlagen nur bei Drehungen über DREH_SCHRITT (Anfangs- und Endlage sind schon Rechtecke)
+    dreh = np.diff(yaw)
+    for k in np.flatnonzero(np.abs(dreh) > DREH_SCHRITT):
+        n = int(np.ceil(abs(dreh[k]) / DREH_SCHRITT))
+        w = yaw[k] + dreh[k] * np.arange(1, n) / n
+        out.append(np.column_stack([np.full((n - 1, 2), a[k]), w, np.full(n - 1, hl), np.full(n - 1, hb)]))
+    return np.concatenate(out)
+
+
+def frei_maske(wege, punkte):
+    """[K] bool: True, wenn kein Lidar-Punkt in der Fläche liegt, die der Roboter (mit RAND) entlang des Pfads
+    überstreicht. Alle Rechtecke aller Pfade in einer Rechnung."""
     if not len(punkte):
-        return np.full(len(wege), np.inf)
-    return np.array([points_distance(np.vstack(([0.0, 0.0], np.asarray(w, float))), punkte) for w in wege])
+        return np.ones(len(wege), bool)
+    r = [rechtecke(w) for w in wege]
+    anfang = np.cumsum([0] + [len(x) for x in r[:-1]])
+    r = np.concatenate(r).astype(np.float32)
+    # nur Punkte, die überhaupt erreichbar sind
+    reichweite = np.hypot(HALB_LAENGE + RAND, HALB_BREITE + RAND)
+    lo, hi = r[:, :2].min(0) - reichweite, r[:, :2].max(0) + reichweite
+    q = punkte[np.all((punkte >= lo) & (punkte <= hi), axis=1)].astype(np.float32)
+    if not len(q):
+        return np.ones(len(wege), bool)
+    dx = q[None, :, 0] - r[:, None, 0]
+    dy = q[None, :, 1] - r[:, None, 1]
+    c, s = np.cos(r[:, 2])[:, None], np.sin(r[:, 2])[:, None]
+    innen = (np.abs(dx * c + dy * s) < r[:, 3:4]) & (np.abs(dy * c - dx * s) < r[:, 4:5])
+    return ~np.logical_or.reduceat(innen.any(axis=1), anfang)
+
+
+def ist_frei(weg, punkte):
+    """Ein Pfad: True, wenn frei (siehe frei_maske)."""
+    return bool(frei_maske([weg], punkte)[0])
 
 
 def waehle(wege, paket):
     """Nummer des freien Pfads mit dem kleinsten Restabstand zum Ziel, oder None, wenn keiner frei ist."""
-    d = abstaende(wege, lidar_punkte(paket["ranges_grid"]))
-    frei = np.flatnonzero(d > RADIUS)
-    nah = float(d.min()) if len(d) else float("nan")
+    punkte = lidar_punkte(paket["ranges_grid"])
+    frei = np.flatnonzero(frei_maske(wege, punkte))
     if not len(frei):
-        waehle.info = f"frei 0/{len(wege)}, kleinster Abstand {nah:.2f} m"
+        waehle.info = f"frei 0/{len(wege)}"
         return None
     rest = np.linalg.norm(np.asarray(wege)[frei, -1] - np.asarray(paket["goal"], float), axis=1)
     i = int(frei[np.argmin(rest)])
-    waehle.info = f"frei {len(frei)}/{len(wege)}, Abstand {d[i]:.2f} m, Rest zum Ziel {rest.min():.2f} m"
+    waehle.info = f"frei {len(frei)}/{len(wege)}, Rest zum Ziel {rest.min():.2f} m"
     return i
 
 

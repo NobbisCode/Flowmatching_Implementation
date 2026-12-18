@@ -32,3 +32,29 @@ Alle gewählten Pfade halten die 0,472 m ein (kleinster Abstand 0,48 m). Rest zu
 - „Um die Ecke“ führen die meisten der 10 Vorschläge des Netzes durch das Hindernis. Das kann keine Auswahl beheben.
 - Ohne Sicht-Prüfung zählen Bereiche, die der Lidar nicht sieht, als frei.
 - Nur eine Aufnahme, künstliche Ziele, nicht live auf dem Roboter getestet.
+
+## Nachtrag: Rechteck statt Kreis (18.12.2026, später)
+
+Der Kreis mit 0,472 m war für den Roboter (548 × 480 mm laut Datenblatt, mit Rädern; halbe Diagonale 0,364 m) zu streng:
+zur Seite 23 cm Puffer, 94 cm nötige Durchfahrtsbreite. Neue Prüfung in `kollisionsfrei.py`:
+
+- Rechteck 548 × 480 mm plus `RAND` = 5 cm rundum, zeigt in Fahrtrichtung (rückwärts wie vorwärts). Je gerades Stück
+  ist die überstrichene Fläche ein verlängertes Rechteck, das ist exakt.
+- Richtungswechsel (am Start und an Knicks) als Drehen auf der Stelle, Zwischenlagen alle 15° (Lücke an den Ecken < 4 mm).
+- Pfadpunkte weniger als 2 cm vom vorigen werden übersprungen: Am Pfadende zittert das Netz im Millimeterbereich in
+  wechselnde Richtungen, das wären sonst Drehungen, die es nicht gibt.
+- Lidar-Punkte im Umriss 548 × 480 mm (ohne Rand) gelten als Treffer am eigenen Aufbau und werden entfernt
+  (vorher 612 × 580 mm). `v5.py` nutzt weiter 612 × 580 mm.
+- Durchfahrt nötig: 58 cm (Roboter 48 cm + 2 × 5 cm).
+
+Gleicher Offline-Vergleich wie oben:
+
+| | Kreis 0,472 m | Rechteck + 5 cm |
+|---|---|---|
+| Start schon gesperrt (28 Scans) | 6 | 1 |
+| um die Ecke: kein Pfad | 77 % | 50 % |
+| um die Ecke: freie Pfade im Schnitt | 14 % | 31 % |
+| freie Sicht: kein Pfad | 0 % | 0 % |
+
+Synthetische Tests: Durchfahrt 60 cm frei, 56 cm gesperrt; Drehen neben einem Punkt 30 cm seitlich gesperrt, geradeaus
+daran vorbei frei. Rechenzeit auf dem Roboter für K = 10: 1,3 ms (Median).
