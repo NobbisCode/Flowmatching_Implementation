@@ -7,7 +7,7 @@ Zu jedem neuen Scan:
   2. Nur wenn sich etwas geändert hat (Ziel, Bewegung, Tempo oder Lidar, siehe neu_noetig): K Pfade ziehen. Sonst bleiben
      die letzten Pfade stehen, fest am Boden (Frame odom). Mit --immer wird bei jedem Scan neu gezogen.
      Modell (Standard: FMModell/10_mix_v3b_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
-  3. Zu neuen Pfaden wählt die Auswahl (FM_Auswahl_V5/<name>.py, Standard v5) einen aus, siehe FM_Auswahl_V5/README.md
+  3. Zu neuen Pfaden wählt die Auswahl (FM_Auswahl_V5/<name>.py, Standard kollisionsfrei) einen aus, siehe FM_Auswahl_V5/README.md
   4. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Zeitstempel des Scans):
      der gewählte dick und deckend (Namespace fm_auswahl), die anderen dünn und blass (fm_paths)
      Dazu gelbe Punkte (Namespace fm_lidar_netz): der Lidar, wie ihn das Netz sieht, also ein Punkt pro Sektor.
@@ -40,7 +40,7 @@ from fm_netz_test import load_model_module
 
 ODOM_FRAME = "odom"
 AUSWAHL_ORDNER = Path(__file__).resolve().parent.parent / "FM_Auswahl_V5"
-STANDARD_AUSWAHL = "v5"
+STANDARD_AUSWAHL = "kollisionsfrei"
 LIDAR_Z = 0.12      # m, Höhe der gelben Punkte in RViz: über dem roten /scan (Lidar sitzt auf 0,08 m)
 LIDAR_X = 0.074     # m, Lidar vor der Fahrzeugmitte (TF base_link -> laser_frame, wie im Training)
 
