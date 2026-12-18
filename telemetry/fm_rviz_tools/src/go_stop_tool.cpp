@@ -47,10 +47,15 @@ void GoStopTool::onInitialize()
       zuletzt_ns_ = jetzt_ns();
     });
   pub_ = node->create_publisher<std_msgs::msg::Bool>("/fm_enable_request", rclcpp::QoS(5).reliable());
+  // Anfangszustand nur setzen, nicht refreshTool() aufrufen: RViz trägt das Werkzeug erst nach onInitialize() in die
+  // Werkzeugleiste ein, ein refreshTool() jetzt greift dort ins Leere (Absturz). Der Timer läuft erst danach.
+  setName("GO (kein Dashboard)");
+  setIcon(farbe(QColor(150, 150, 150)));
+  setDescription("Kein /fm_enable: telemetry/fm_dashboard.py läuft nicht. Der Regler steht.");
+  angezeigt_ = static_cast<int>(Zustand::KeinDashboard);
   timer_ = new QTimer(this);
   connect(timer_, SIGNAL(timeout()), this, SLOT(zeigen()));
   timer_->start(100);
-  zeigen();
 }
 
 GoStopTool::Zustand GoStopTool::zustand() const
@@ -65,6 +70,15 @@ void GoStopTool::zeigen()
 {
   const Zustand z = zustand();
   if (static_cast<int>(z) == angezeigt_) {
+    return;
+  }
+  // nur, wenn RViz das Werkzeug schon führt (sonst kein Eintrag in der Werkzeugleiste)
+  auto * tm = context_->getToolManager();
+  bool eingetragen = false;
+  for (int i = 0; i < tm->numTools(); ++i) {
+    eingetragen = eingetragen || tm->getTool(i) == this;
+  }
+  if (!eingetragen) {
     return;
   }
   angezeigt_ = static_cast<int>(z);
@@ -84,7 +98,7 @@ void GoStopTool::zeigen()
       setIcon(farbe(QColor(150, 150, 150)));
       setDescription("Kein /fm_enable: telemetry/fm_dashboard.py läuft nicht. Der Regler steht.");
   }
-  context_->getToolManager()->refreshTool(this);
+  tm->refreshTool(this);
 }
 
 void GoStopTool::activate()
