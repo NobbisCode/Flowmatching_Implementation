@@ -2,7 +2,7 @@
 <package format="3">
   <name>fm_rviz_tools</name>
   <version>0.1.0</version>
-  <description>RViz-Werkzeug GO/STOP für den FM-Regler (Freigabe über telemetry/fm_dashboard.py)</description>
+  <description>RViz-Werkzeuge für FM: GO/STOP für den Regler und Karte neu (über telemetry/fm_dashboard.py)</description>
   <maintainer email="noreply@example.com">Flowmatching_Implementation</maintainer>
   <license>Proprietary</license>
   <buildtool_depend>ament_cmake</buildtool_depend>

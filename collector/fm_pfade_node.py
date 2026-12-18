@@ -11,10 +11,11 @@ Zu jedem neuen Scan:
   4. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Zeitstempel des Scans):
      der gewählte dick und deckend (Namespace fm_auswahl), die anderen dünn und blass (fm_paths)
      Würde der gewählte Pfad später kollidieren: roter Punkt an der Stelle, darüber die Tempogrenze (fm_kollision)
-  5. Den gewählten Pfad bei jedem Scan als nav_msgs/Path auf /fm_path (Frame odom) für den Regler
-     (FM_Controller/pure_pursuit.py); ohne gewählten Pfad oder ohne Ziel einen leeren Pfad (Regler hält an)
      Dazu gelbe Punkte (Namespace fm_lidar_netz): der Lidar, wie ihn das Netz sieht, also ein Punkt pro Sektor.
      Die gelben Punkte kommen auch ohne Ziel, dann ohne Pfade.
+  5. Den gewählten Pfad bei jedem Scan als nav_msgs/Path auf /fm_path (Frame odom) für den Regler
+     (FM_Controller/pure_pursuit.py); ohne gewählten Pfad oder ohne Ziel einen leeren Pfad (Regler hält an)
+  6. Knopf „Karte neu“ in RViz (/fm_map_reset_request): 0,5 s später /slam_toolbox/reset
 
     ./fm_paths.sh [--k 1] [--seed 0] [--model FMModell/<ordner>] [--goal X Y]   # kurz, aus dem Repo-Ordner
 
@@ -37,6 +38,12 @@ from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Point, PoseStamped
 from nav_msgs.msg import Path as PathMsg
 from visualization_msgs.msg import Marker, MarkerArray
+from std_msgs.msg import Empty
+
+try:                    # auf dem Roboter da; ohne slam_toolbox geht nur „Karte neu“ nicht
+    from slam_toolbox.srv import Reset as SlamReset
+except ImportError:
+    SlamReset = None
 
 from fm_collect import DEFAULT_MODEL, MIN_RANGE, VEHICLE_FRAME, Collector, lidar_features, scan_to_grid
 from fm_netz_test import load_model_module
@@ -110,6 +117,10 @@ class PfadeNode(Collector):
         self.seed = seed                # >= 0: immer dasselbe Startrauschen; < 0: bei jedem Scan neues
         self.pub = self.create_publisher(MarkerArray, "/fm_paths", 10)
         self.pub_path = self.create_publisher(PathMsg, "/fm_path", 10)    # gewählter Pfad für den Regler
+        # Knopf „Karte neu“ in RViz: nach 0,5 s (Dashboard hat dann STOP und Ziel gelöscht) slam_toolbox zurücksetzen
+        self.create_subscription(Empty, "/fm_map_reset_request", self.on_map_reset, 5)
+        self.slam_reset = self.create_client(SlamReset, "/slam_toolbox/reset") if SlamReset else None
+        self.reset_timer = None
         self.immer = immer
         self.waehle = waehle            # Auswahl: waehle(wege, paket) -> Nummer oder None
         self.gewaehlt = None            # Nummer des gewählten Pfads
@@ -159,6 +170,26 @@ class PfadeNode(Collector):
                                    f"gewählter Pfad: {self.gewaehlt}"
                                    + (f" ({info})" if (info := getattr(self.waehle, "info", "")) else ""))
             self.t_net, self.t_last_log, self.n_scans, self.gruende = [], time.time(), 0, {}
+
+    def on_map_reset(self, _msg):
+        if self.slam_reset is None:
+            self.get_logger().error("Karte neu: slam_toolbox nicht gefunden, kein Reset")
+            return
+        if self.reset_timer is None:
+            self.reset_timer = self.create_timer(0.5, self.map_reset_jetzt)
+
+    def map_reset_jetzt(self):
+        self.reset_timer.cancel()
+        self.destroy_timer(self.reset_timer)
+        self.reset_timer = None
+        if not self.slam_reset.service_is_ready():
+            self.get_logger().error("Karte neu: /slam_toolbox/reset nicht erreichbar (läuft SLAM?)")
+            return
+        self.ref = None                 # alte Pfade gelten nicht mehr
+        fut = self.slam_reset.call_async(SlamReset.Request(pause_new_measurements=False))
+        fut.add_done_callback(lambda f: self.get_logger().info(
+            "Karte neu: slam_toolbox zurückgesetzt" if f.result() is not None and f.result().result == 0
+            else f"Karte neu: Reset fehlgeschlagen ({f.result()})"))
 
     def auswaehlen(self, wege, pkg):
         """Nummer des gewählten Pfads oder None. Ein Fehler in der Auswahl hält den Node nicht an."""

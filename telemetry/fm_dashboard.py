@@ -25,6 +25,8 @@ Topics:
   ein   /clicked_point    geometry_msgs/PointStamped    aus RViz (Frame map)
   aus   /fm_goal          geometry_msgs/PointStamped    aktives Ziel (Frame map), 5 Hz; NaN = kein Ziel
   ein   /fm_enable_request std_msgs/Bool                Wunsch vom GO/STOP-Knopf in RViz
+  ein   /fm_map_reset_request std_msgs/Empty          Knopf „Karte neu“ in RViz: STOP und Ziel löschen (den Reset
+                                                        von slam_toolbox macht der FM-Node auf dem Roboter)
   aus   /fm_enable        std_msgs/Bool                 Freigabe für den Regler, 5 Hz; False = STOP
   aus   /fm_goal_im/...   Interactive Markers           Kandidat und Ziel mit Menü
 
@@ -41,7 +43,7 @@ from interactive_markers import InteractiveMarkerServer, MenuHandler
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, Empty
 from visualization_msgs.msg import InteractiveMarker, InteractiveMarkerControl, InteractiveMarkerFeedback, Marker
 
 HEARTBEAT_S = 0.2       # so oft geht das aktive Ziel raus (Collector: verwirft es nach 1 s ohne Nachricht)
@@ -109,6 +111,7 @@ class Dashboard(Node):
         self.enabled = False     # GO/STOP für den Regler, startet immer mit STOP
         self.pub_enable = self.create_publisher(Bool, "/fm_enable", GOAL_QOS)
         self.create_subscription(Bool, "/fm_enable_request", lambda m: self.set_enabled(bool(m.data)), 5)
+        self.create_subscription(Empty, "/fm_map_reset_request", self.on_map_reset, 5)
         self.create_subscription(PointStamped, "/clicked_point", self.on_click, 10)
         self.create_timer(HEARTBEAT_S, self.heartbeat)
 
@@ -167,6 +170,13 @@ class Dashboard(Node):
             self.clear_goal()
 
     # ── GO/STOP ─────────────────────────────────────────────────────────────
+    def on_map_reset(self, _msg):
+        """Karte wird neu aufgebaut: Regler anhalten, Ziel löschen (es liegt in der alten Karte)."""
+        self.get_logger().info("Karte neu: STOP, Ziel und Kandidat gelöscht")
+        self.set_enabled(False)
+        self.drop_candidate()
+        self.clear_goal()
+
     def set_enabled(self, an):
         self.enabled = an
         msg = Bool(data=an)

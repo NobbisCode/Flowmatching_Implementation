@@ -4,6 +4,7 @@
 #   - Ziel-Dashboard (telemetry/fm_dashboard.py) läuft im Hintergrund mit:
 #     p + Klick auf die Karte -> Popup "Als Ziel setzen" / "Punkt verwerfen"; Klick auf das blaue Ziel löscht es
 #   - GO/STOP für den Regler: Knopf oben in der Werkzeugleiste (Taste g), Plugin telemetry/fm_rviz_tools
+#   - Karte neu: Knopf daneben (Taste k), nach Rückfrage STOP, Ziel löschen, slam_toolbox zurücksetzen
 #
 # Sicherheit: Wird RViz geschlossen (oder hier Ctrl+C), beendet das Skript das Dashboard. Das nimmt das Ziel
 # zurück, und der Roboter rechnet keine neuen Pfade mehr.
