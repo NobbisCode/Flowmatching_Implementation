@@ -67,6 +67,7 @@ RViz schließen beendet nur die Anzeige, der Roboter läuft weiter.
 | `collector/fm_pfade_node.py` | Collector-Paket → Netz (Standard: Modell 10) → K Pfade (Standard 1, `--k`) als Linien auf `/fm_paths` (RViz-Anzeige „FM-Pfade“). Sendet kein `/cmd_vel` |
 | `collector/fm_netz_test.py` | Gibt Collector-Pakete live ans Netz, zieht K Wege und misst die Rechenzeit (im venv `~/fm_ws/venv` starten) |
 | `FM_Auswahl_V5/` | Wählt aus den K Pfaden einen aus, eine Datei pro Regel (Standard `kollisionsfrei`: nur Kollisionsprüfung mit dem Roboter-Rechteck + 5 cm, nächster Endpunkt zum Ziel; `v5` mit Sicht und Bewertung; `zufall` zum Vergleich). Eigene Regel einbauen: `FM_Auswahl_V5/README.md` |
+| `FM_Controller/` | Regler, der den gewählten Pfad abfahren soll. Startpunkt: Kopie von `scripts/pure_pursuit.py`, noch nicht an den FM-Node angeschlossen (`FM_Controller/README.md`) |
 | `FMModell/` | Trainiertes Modell `10_mix_v3b_512x4` (Standard; `model.py` lädt es nur mit torch), das Vorgängermodell `08_mix_v2_512x4` (mit `--model FMModell/08_mix_v2_512x4`) und das untrainierte Platzhalter-Netz `dummy_untrained` |
 | `telemetry/` | Live-Ansicht auf dem PC: RViz-Konfiguration, Ziel-Dashboard (`fm_dashboard.py`), Geschwindigkeitsplot (`speed_plot.py`) und Startskript |
 | `logs/` | CSV-Logs von Testfahrten (MPC-Trockentest, Pure-Pursuit-Lauf) |
