@@ -22,8 +22,11 @@ Start auf dem Roboter (neben `fmlaunch`):
 
 - Der FM-Node sendet bei jedem Scan den gewählten Pfad als `nav_msgs/Path` auf `/fm_path` (Frame `odom`), ohne
   gewählten Pfad oder ohne Ziel einen leeren Pfad.
-- **GO/STOP in RViz:** Knopf oben in der Werkzeugleiste neben Publish Point (Taste g): grün „GO“ gibt den Regler frei,
-  rot „STOP“ hält ihn an, grau „GO (kein Dashboard)“ = keine Freigabe möglich. RViz-Plugin `telemetry/fm_rviz_tools`
+- **GO/STOP in RViz:** Knopf oben in der Werkzeugleiste neben Publish Point (Taste g): rot „Regler aus (GO)“ =
+  Regler steht, Klick gibt ihn frei; grün „Regler an (STOP)“ = Regler fährt, Klick hält ihn an; grau „Regler aus
+  (kein Dashboard)“ = keine Freigabe möglich.
+- **Ziel erreicht:** Ist das Ziel näher als 0,20 m an der Fahrzeugmitte (`ZIEL_ERREICHT` in `collector/fm_pfade_node.py`),
+  sendet der FM-Node einen leeren Pfad und `/fm_goal_reached`; das Dashboard schaltet den Regler aus (Knopf wird rot). RViz-Plugin `telemetry/fm_rviz_tools`
   (C++), `telemetry/open_rviz.sh` baut es beim Start nach `~/.cache/fm_rviz_tools`. Der Knopf sendet nur den Wunsch
   auf `/fm_enable_request`. Das Dashboard (`telemetry/fm_dashboard.py`, startet mit `telemetry/open_rviz.sh`) sendet die
   Freigabe alle 0,2 s auf `/fm_enable`. Startzustand ist immer STOP.
@@ -41,6 +44,14 @@ Start auf dem Roboter (neben `fmlaunch`):
 - `--no-enable` schaltet die Freigabe ab (altes Verhalten, z. B. `--test line` ohne Dashboard).
 
 Ablauf:
+
+| # | Wo | Befehl |
+|---|---|---|
+Am einfachsten auf dem PC: `start_fm` startet Roboter-Software, Netz, Regler und RViz; `start_fm stop` beendet alles
+(Regler zuerst, er sendet dabei Stillstand); Regler-Log auf dem Roboter: `~/fm_regler.log`. An der Fernsteuerung muss
+SWB oben stehen (Befehle vom Rechner, `control_mode` 1), in der Mitte fährt nur die Fernsteuerung.
+
+Von Hand:
 
 | # | Wo | Befehl |
 |---|---|---|

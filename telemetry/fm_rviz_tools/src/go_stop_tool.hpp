@@ -1,9 +1,9 @@
 // GO/STOP für den FM-Regler als Knopf in der RViz-Werkzeugleiste.
 // Ein Klick sendet den Wunsch auf /fm_enable_request (std_msgs/Bool); den Herzschlag auf /fm_enable sendet das
 // Dashboard (telemetry/fm_dashboard.py). Angezeigt wird, was das Dashboard tatsächlich sendet:
-//   grün "GO"   = Regler steht, Klick gibt frei
-//   rot  "STOP" = Regler fährt, Klick hält an
-//   grau "GO (kein Dashboard)" = seit 1 s kein /fm_enable
+//   rot  "Regler aus (GO)"   = Regler steht, Klick gibt frei
+//   grün "Regler an (STOP)"  = Regler fährt, Klick hält an
+//   grau "Regler aus (kein Dashboard)" = seit 1 s kein /fm_enable
 // Danach schaltet RViz sofort zurück auf das Standardwerkzeug (Interact).
 #pragma once
 

@@ -16,6 +16,8 @@ Zu jedem neuen Scan:
   5. Den gewählten Pfad bei jedem Scan als nav_msgs/Path auf /fm_path (Frame odom) für den Regler
      (FM_Controller/pure_pursuit.py); ohne gewählten Pfad oder ohne Ziel einen leeren Pfad (Regler hält an)
   6. Knopf „Karte neu“ in RViz (/fm_map_reset_request): 0,5 s später /slam_toolbox/reset
+  7. Ziel näher als ZIEL_ERREICHT (0,20 m): keine Pfade, leerer Pfad auf /fm_path, std_msgs/Empty auf /fm_goal_reached
+     (das Dashboard schaltet den Regler dann aus)
 
     ./fm_paths.sh [--k 1] [--seed 0] [--model FMModell/<ordner>] [--goal X Y]   # kurz, aus dem Repo-Ordner
 
@@ -68,6 +70,7 @@ def netz_punkte(lidar, bins):
 
 
 # Wann neue Pfade nötig sind, verglichen mit dem Zeitpunkt der letzten Berechnung
+ZIEL_ERREICHT = 0.20        # m: Ziel so nah an der Fahrzeugmitte = erreicht, leerer Pfad, Regler aus
 NEU_WEG = 0.03              # m gefahren
 NEU_DREHUNG = np.radians(2.0)
 NEU_ZIEL = 0.03             # m, Ziel im Fahrzeugframe verschoben (Klick, SLAM-Korrektur)
@@ -119,6 +122,8 @@ class PfadeNode(Collector):
         self.pub_path = self.create_publisher(PathMsg, "/fm_path", 10)    # gewählter Pfad für den Regler
         # Knopf „Karte neu“ in RViz: nach 0,5 s (Dashboard hat dann STOP und Ziel gelöscht) slam_toolbox zurücksetzen
         self.create_subscription(Empty, "/fm_map_reset_request", self.on_map_reset, 5)
+        self.pub_erreicht = self.create_publisher(Empty, "/fm_goal_reached", 5)   # Dashboard schaltet den Regler aus
+        self.erreicht = False
         self.slam_reset = self.create_client(SlamReset, "/slam_toolbox/reset") if SlamReset else None
         self.reset_timer = None
         self.immer = immer
@@ -142,6 +147,16 @@ class PfadeNode(Collector):
             self.get_logger().info(f"Kein Paket, keine Pfade: {reason}", throttle_duration_sec=5.0)
             return
         self.n_scans += 1
+        if np.hypot(*pkg["goal"]) < ZIEL_ERREICHT:
+            # Ziel erreicht: keine Pfade, leerer Pfad (Regler hält an), Meldung bei jedem Scan (Dashboard: Regler aus)
+            if not self.erreicht:
+                self.get_logger().info(f"Ziel erreicht (näher als {ZIEL_ERREICHT:.2f} m)")
+            self.erreicht, self.ref = True, None
+            self.pub_erreicht.publish(Empty())
+            self.publish_path(None)
+            self.pub.publish(MarkerArray(markers=[self.clear_marker()] + self.lidar_markers(pkg["lidar"])))
+            return
+        self.erreicht = False
         grund = self.neu_noetig(pkg)
         if grund:
             t0 = time.perf_counter()

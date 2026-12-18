@@ -15,8 +15,9 @@ Der Collector auf dem Roboter verwirft es nach 1 s ohne Nachricht. Beim Beenden 
 open_rviz.sh) und bei "Ziel löschen" geht "kein Ziel" (NaN) raus, dann stoppt der Roboter sofort.
 
 Regler freigeben (GO/STOP):
-  Knopf oben in der RViz-Werkzeugleiste neben Publish Point (Plugin telemetry/fm_rviz_tools, Taste g): grün „GO“ =
-  Regler steht, Klick gibt ihn frei; rot „STOP“ = Regler fährt, Klick hält ihn an. Der Knopf sendet nur den Wunsch
+  Knopf oben in der RViz-Werkzeugleiste neben Publish Point (Plugin telemetry/fm_rviz_tools, Taste g): rot „Regler aus“
+  = Regler steht, Klick gibt ihn frei; grün „Regler an“ = Regler fährt, Klick hält ihn an. Ist das Ziel erreicht,
+  schaltet das Dashboard den Regler aus (Meldung /fm_goal_reached vom FM-Node). Der Knopf sendet nur den Wunsch
   auf /fm_enable_request, das Dashboard entscheidet. Die Freigabe geht als Herzschlag alle 0,2 s auf /fm_enable
   (best effort, False = STOP). Der Regler (FM_Controller/pure_pursuit.py) fährt nur, solange True ankommt; nach 0,5 s
   ohne Nachricht hält er an. Beim Beenden des Dashboards geht STOP raus.
@@ -25,6 +26,7 @@ Topics:
   ein   /clicked_point    geometry_msgs/PointStamped    aus RViz (Frame map)
   aus   /fm_goal          geometry_msgs/PointStamped    aktives Ziel (Frame map), 5 Hz; NaN = kein Ziel
   ein   /fm_enable_request std_msgs/Bool                Wunsch vom GO/STOP-Knopf in RViz
+  ein   /fm_goal_reached  std_msgs/Empty                vom FM-Node: Ziel erreicht -> Regler aus
   ein   /fm_map_reset_request std_msgs/Empty          Knopf „Karte neu“ in RViz: STOP und Ziel löschen (den Reset
                                                         von slam_toolbox macht der FM-Node auf dem Roboter)
   aus   /fm_enable        std_msgs/Bool                 Freigabe für den Regler, 5 Hz; False = STOP
@@ -112,6 +114,7 @@ class Dashboard(Node):
         self.pub_enable = self.create_publisher(Bool, "/fm_enable", GOAL_QOS)
         self.create_subscription(Bool, "/fm_enable_request", lambda m: self.set_enabled(bool(m.data)), 5)
         self.create_subscription(Empty, "/fm_map_reset_request", self.on_map_reset, 5)
+        self.create_subscription(Empty, "/fm_goal_reached", self.on_goal_reached, 5)
         self.create_subscription(PointStamped, "/clicked_point", self.on_click, 10)
         self.create_timer(HEARTBEAT_S, self.heartbeat)
 
@@ -170,6 +173,12 @@ class Dashboard(Node):
             self.clear_goal()
 
     # ── GO/STOP ─────────────────────────────────────────────────────────────
+    def on_goal_reached(self, _msg):
+        """Ziel erreicht (FM-Node): Regler aus. Das Ziel bleibt stehen; GO bei erreichtem Ziel schaltet gleich wieder aus."""
+        if self.enabled:
+            self.get_logger().info("Ziel erreicht")
+            self.set_enabled(False)
+
     def on_map_reset(self, _msg):
         """Karte wird neu aufgebaut: Regler anhalten, Ziel löschen (es liegt in der alten Karte)."""
         self.get_logger().info("Karte neu: STOP, Ziel und Kandidat gelöscht")

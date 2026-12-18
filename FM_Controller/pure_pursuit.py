@@ -41,6 +41,7 @@ Ctrl+C always stops the robot.
 import argparse
 import csv
 import math
+import signal
 import time
 
 try:
@@ -442,6 +443,12 @@ def main():
                          "or source /opt/ros/<distro>/setup.bash first.")
 
     # Own SIGINT handling so we can still publish a stop command on Ctrl+C.
+    # SIGINT and SIGTERM both end in KeyboardInterrupt -> stop is sent. Explicitly installed, because a process started
+    # in the background (start_fm, nohup) inherits SIGINT as "ignored".
+    def _interrupt(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGINT, _interrupt)
+    signal.signal(signal.SIGTERM, _interrupt)
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = PurePursuitNode(args)
     try:
