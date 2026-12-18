@@ -4,14 +4,17 @@ Flow-Matching-basierte Pfadplanung für den AgileX Scout Mini (ROS 2 lyrical).
 
 Wie Roboter, Sensoren, ROS und PC zusammenspielen, steht in [SYSTEM.md](SYSTEM.md).
 
+**Kurze Bedienanleitung (starten, fahren, anhalten): [BEDIENUNG.md](BEDIENUNG.md)**
+
 ## Schnellstart: FM-Pfade live in RViz
 
-Der Roboter fährt dabei **nicht**, es werden nur Pfade angezeigt.
+Der Roboter fährt erst nach **GO** in RViz (Knopf oben in der Werkzeugleiste) und nur mit SWB oben an der
+Fernsteuerung, siehe [BEDIENUNG.md](BEDIENUNG.md).
 
 **Kurz, ein Befehl auf dem PC (WSL):**
 
 ```bash
-start_fm            # Roboter-Software, Netz (10 Pfade) und RViz starten. Was schon läuft, wird weiterbenutzt
+start_fm            # Roboter-Software, Netz (10 Pfade), Regler und RViz starten. Was schon läuft, wird weiterbenutzt
 start_fm status     # zeigen, was auf dem Roboter läuft
 start_fm stop       # beenden, was start_fm auf dem Roboter gestartet hat, und den Lidar-Motor ausschalten
 ```
