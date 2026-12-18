@@ -58,3 +58,30 @@ Gleicher Offline-Vergleich wie oben:
 
 Synthetische Tests: Durchfahrt 60 cm frei, 56 cm gesperrt; Drehen neben einem Punkt 30 cm seitlich gesperrt, geradeaus
 daran vorbei frei. Rechenzeit auf dem Roboter für K = 10: 1,3 ms (Median).
+
+## Nachtrag 2: nur der Anfang des Pfads wird geprüft
+
+Beim Fahren plant der Node fast bei jedem Scan neu (etwa alle 130 ms). Auslöser in `neu_noetig` (`collector/fm_pfade_node.py`),
+jeweils gegenüber der letzten Berechnung: > 3 cm gefahren oder > 2° gedreht, Ziel > 3 cm verschoben, v > 0,05 m/s oder
+ω > 0,1 rad/s geändert, oder mindestens 4 benachbarte Lidar-Sektoren (1°) um > 15 cm geändert (bis 3 m) in 2 Scans nacheinander.
+
+Deshalb muss ein Pfad nur auf der Prüfstrecke frei sein:
+
+    Prüfstrecke = max(0,5 m, v · 0,3 s + v² / (2 · 3,4 m/s²))
+
+0,3 s bis zur nächsten Planung (Scan beim Packen ~130 ms alt, Netz, ein Scan-Takt), 3,4 m/s² Bremsen aus dem Fahrtest.
+Bis 0,8 m/s gelten 0,5 m, bei 1,42 m/s 0,72 m. Unter den dort freien Pfaden gewinnt der mit dem Endpunkt am nächsten
+zum Ziel. `waehle.frei_bis` sagt, nach wie viel Metern der gewählte Pfad kollidieren würde (`inf` = ganz frei); gezählt
+ab dem Anfang des betroffenen Pfadstücks, also eher zu früh. Ein Regler kann das später zum Abbremsen nutzen; der Node
+schreibt es vorerst nur ins Log.
+
+Offline (gleiche Aufnahme, mit gemessenem v):
+
+| | ganzer Pfad | Prüfstrecke |
+|---|---|---|
+| um die Ecke: kein Pfad | 50 % | 40 % |
+| um die Ecke: Pfade frei (im Schnitt) | 31 % | 43 % |
+| freie Sicht: kein Pfad | 0 % | 0 % |
+
+Von den gewählten Pfaden sind 76 % ganz frei, die übrigen würden im Median nach 0,60 m kollidieren.
+Tests: Wand quer in 1,0 m, 1,5 m geradeaus: im Stand gewählt (Kollision nach 0,68 m), bei 1,42 m/s gesperrt.

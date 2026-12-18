@@ -5,7 +5,7 @@ Eine Datei pro Regel:
 | Regel | Was sie tut |
 |---|---|
 | `zufall` | Platzhalter, wählt zufällig |
-| `kollisionsfrei` (Standard) | Nur Kollisionsprüfung: der Roboter als Rechteck 548 × 480 mm (Datenblatt, mit Rädern) plus 5 cm Rand fährt den Pfad in Fahrtrichtung ab, Drehen auf der Stelle an Knicks mitgeprüft. Unter den freien Pfaden der, dessen Endpunkt dem Ziel am nächsten kommt. Keine Sicht-Prüfung, kein Stopp-Veto, keine Gewichte. Log: `frei 7/10, Rest zum Ziel …` |
+| `kollisionsfrei` (Standard) | Nur Kollisionsprüfung: der Roboter als Rechteck 548 × 480 mm (Datenblatt, mit Rädern) plus 5 cm Rand fährt den Pfad in Fahrtrichtung ab, Drehen auf der Stelle an Knicks mitgeprüft. Geprüft wird nur die Prüfstrecke max(0,5 m, v · 0,3 s + Bremsweg bei 3,4 m/s²), weil der Node beim Fahren etwa alle 130 ms neu plant. Unter den dort freien Pfaden der, dessen Endpunkt dem Ziel am nächsten kommt. Wo der gewählte Pfad später kollidiert, steht in `waehle.frei_bis` (zum Abbremsen). Log: `frei 7/10 auf 0.50 m (3 ganz), Rest zum Ziel …, Kollision nach 0.68 m` |
 | `v5` | Wirft Pfade mit Kollision oder durch nicht einsehbare Bereiche raus und bewertet den Rest (Zielfortschritt, Abstand, Glattheit, Anfangsrichtung). Kern in `fm_auswahl/pruefung.py`, `v5.py` ist nur der Anschluss |
 
 Statusworte von `v5` im Log: `OK`, `COLLISION` (näher als 0,472 m an einem Lidar-Punkt, ab Fahrzeugmitte), `UNKNOWN` (nicht
