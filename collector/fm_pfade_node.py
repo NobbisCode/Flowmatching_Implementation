@@ -35,7 +35,7 @@ import numpy as np
 import rclpy
 from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Point, PoseStamped
-from nav_msgs.msg import Path
+from nav_msgs.msg import Path as PathMsg
 from visualization_msgs.msg import Marker, MarkerArray
 
 from fm_collect import DEFAULT_MODEL, MIN_RANGE, VEHICLE_FRAME, Collector, lidar_features, scan_to_grid
@@ -109,7 +109,7 @@ class PfadeNode(Collector):
         self.mod, self.model, self.cfg, self.model_dir, self.k = mod, model, cfg, model_dir, k
         self.seed = seed                # >= 0: immer dasselbe Startrauschen; < 0: bei jedem Scan neues
         self.pub = self.create_publisher(MarkerArray, "/fm_paths", 10)
-        self.pub_path = self.create_publisher(Path, "/fm_path", 10)    # gewählter Pfad für den Regler
+        self.pub_path = self.create_publisher(PathMsg, "/fm_path", 10)    # gewählter Pfad für den Regler
         self.immer = immer
         self.waehle = waehle            # Auswahl: waehle(wege, paket) -> Nummer oder None
         self.gewaehlt = None            # Nummer des gewählten Pfads
@@ -262,7 +262,7 @@ class PfadeNode(Collector):
     def publish_path(self, i):
         """Gewählten Pfad i (Frame odom, ab der Roboterposition bei der Planung) auf /fm_path senden, bei jedem Scan.
         i = None oder keine Pfade: leerer Pfad, der Regler hält dann an."""
-        msg = Path()
+        msg = PathMsg()
         msg.header.frame_id = ODOM_FRAME
         msg.header.stamp = self.get_clock().now().to_msg()
         if i is not None and self.wege_odom is not None:
