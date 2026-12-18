@@ -6,7 +6,7 @@ Zu jedem neuen Scan:
      Fahrzeugframe base_link
   2. Nur wenn sich etwas geändert hat (Ziel, Bewegung, Tempo oder Lidar, siehe neu_noetig): K Pfade ziehen. Sonst bleiben
      die letzten Pfade stehen, fest am Boden (Frame odom). Mit --immer wird bei jedem Scan neu gezogen.
-     Modell (Standard: FMModell/08_mix_v2_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
+     Modell (Standard: FMModell/10_mix_v3b_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
   3. Zu neuen Pfaden wählt die Auswahl (FM_Auswahl_V5/<name>.py, Standard v5) einen aus, siehe FM_Auswahl_V5/README.md
   4. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Zeitstempel des Scans):
      der gewählte dick und deckend (Namespace fm_auswahl), die anderen dünn und blass (fm_paths)
@@ -249,7 +249,7 @@ class PfadeNode(Collector):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--model", default=DEFAULT_MODEL, help="Modellordner (Standard: 08_mix_v2_512x4)")
+    p.add_argument("--model", default=DEFAULT_MODEL, help="Modellordner (Standard: 10_mix_v3b_512x4)")
     p.add_argument("--k", type=int, default=1, help="Pfade pro Scan (Standard 1: Qualität eines einzelnen Pfads prüfen)")
     p.add_argument("--goal", type=float, nargs=2, default=None, metavar=("X", "Y"),
                    help="festes Ziel in m im Fahrzeugframe. Ohne: Ziel von /fm_goal")

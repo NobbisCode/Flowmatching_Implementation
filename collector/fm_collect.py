@@ -57,7 +57,7 @@ from sensor_msgs.msg import LaserScan
 from tf2_ros import Buffer, TransformException, TransformListener
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_MODEL = os.path.join(REPO, "FMModell", "08_mix_v2_512x4")
+DEFAULT_MODEL = os.path.join(REPO, "FMModell", "10_mix_v3b_512x4")
 
 # Werte aus FMModell/README.md (nicht in config.json enthalten)
 N_BEAMS = 1450          # RPLIDAR A2M12 im Training
