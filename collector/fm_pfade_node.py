@@ -10,6 +10,7 @@ Zu jedem neuen Scan:
   3. Zu neuen Pfaden wählt die Auswahl (FM_Auswahl_V5/<name>.py, Standard kollisionsfrei) einen aus, siehe FM_Auswahl_V5/README.md
   4. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Zeitstempel des Scans):
      der gewählte dick und deckend (Namespace fm_auswahl), die anderen dünn und blass (fm_paths)
+     Würde der gewählte Pfad später kollidieren: roter Punkt an der Stelle, darüber die Tempogrenze (fm_kollision)
      Dazu gelbe Punkte (Namespace fm_lidar_netz): der Lidar, wie ihn das Netz sieht, also ein Punkt pro Sektor.
      Die gelben Punkte kommen auch ohne Ziel, dann ohne Pfade.
 
@@ -108,6 +109,7 @@ class PfadeNode(Collector):
         self.immer = immer
         self.waehle = waehle            # Auswahl: waehle(wege, paket) -> Nummer oder None
         self.gewaehlt = None            # Nummer des gewählten Pfads
+        self.kollision = None           # (Punkt [2] im Frame odom, v_grenze) oder None
         self.n_done, self.t_net, self.t_last_log = 0, [], time.time()
         self.ref = None                 # Paket der letzten Berechnung, None = keine gültigen Pfade
         self.wege_odom = None           # letzte Pfade [K, 20, 2] und ihr Start [2] im Frame odom
@@ -134,6 +136,10 @@ class PfadeNode(Collector):
             c, s = np.cos(yaw), np.sin(yaw)
             self.wege_odom = wege @ np.array([[c, s], [-s, c]]) + [x, y], (x, y)
             self.gewaehlt = self.auswaehlen(wege, pkg)
+            # optional von der Auswahl: wo der gewählte Pfad kollidieren würde (Fahrzeugframe) und Tempogrenze
+            k_xy = getattr(self.waehle, "kollision_xy", None) if self.gewaehlt is not None else None
+            self.kollision = None if k_xy is None else (
+                np.asarray(k_xy) @ np.array([[c, s], [-s, c]]) + [x, y], getattr(self.waehle, "v_grenze", None))
             self.ref, self.n_lidar = pkg, 0
             self.gruende[grund] = self.gruende.get(grund, 0) + 1
             self.n_done += 1
@@ -243,8 +249,32 @@ class PfadeNode(Collector):
         g.color.r, g.color.g, g.color.b, g.color.a = 0.2, 0.6, 1.0, 0.4
         g.lifetime = life
         arr.markers.append(g)
+        arr.markers += self.kollision_markers(life)
         arr.markers += self.lidar_markers(lidar)
         self.pub.publish(arr)
+
+    def kollision_markers(self, life):
+        """Roter Punkt, wo der gewählte Pfad kollidieren würde, darüber die Tempogrenze. Leer, wenn er frei ist."""
+        if self.kollision is None:
+            return []
+        (px, py), vg = self.kollision
+        out = []
+        for typ, z, groesse in ((Marker.SPHERE, 0.07, 0.15), (Marker.TEXT_VIEW_FACING, 0.35, 0.15)):
+            m = Marker()
+            m.header.frame_id = ODOM_FRAME
+            m.header.stamp = self.scan.header.stamp
+            m.ns, m.id, m.type, m.action = "fm_kollision", len(out), typ, Marker.ADD
+            m.pose.position.x, m.pose.position.y, m.pose.position.z = float(px), float(py), z
+            m.pose.orientation.w = 1.0
+            m.scale.x = m.scale.y = m.scale.z = groesse
+            m.color.r, m.color.g, m.color.b, m.color.a = 1.0, 0.15, 0.1, 1.0
+            m.lifetime = life
+            if typ == Marker.TEXT_VIEW_FACING:
+                if vg is None:
+                    continue
+                m.text = f"v <= {vg:.2f} m/s"
+            out.append(m)
+        return out
 
 
 def main():

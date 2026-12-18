@@ -12,7 +12,9 @@ Kollisionsprüfung mit dem Rechteck des Roboters statt mit einem Kreis:
 Geprüft wird nur der Anfang des Pfads: die Prüfstrecke = max(0,5 m, v * 0,3 s + v² / (2 * 3,4 m/s²)), also das Stück
 bis zur nächsten Planung plus Bremsweg (bei 1,42 m/s 0,73 m). Beim Fahren plant der Node etwa alle 130 ms neu.
 Unter den Pfaden, die auf der Prüfstrecke frei sind, gewinnt der, dessen Endpunkt dem Ziel am nächsten liegt.
-Wo der gewählte Pfad später kollidieren würde, steht danach in waehle.frei_bis (zum Abbremsen).
+Wo der gewählte Pfad später kollidieren würde, steht danach in waehle.frei_bis (Pfadlänge) und waehle.kollision_xy
+(Punkt im Fahrzeugframe). Daraus waehle.v_grenze: das höchste Tempo, bei dem der Roboter noch RESERVE = 10 cm vor dieser
+Stelle anhalten kann (0,3 s Reaktion, 3,4 m/s² Bremsen). Vorerst nur Anzeige (Log, RViz), wirkt nicht aufs Fahren.
 
 Keine Sichtprüfung, kein Stopp-Veto, keine Gewichte (anders als V5).
 Lidar-Punkte im Roboterumriss (548 x 480 mm, ohne Rand) werden vorher entfernt: das sind Treffer am eigenen Aufbau.
@@ -27,6 +29,7 @@ DREH_SCHRITT = np.radians(15.0)    # Lücke zwischen zwei Drehschritten an den E
 PRUEF_MIN = 0.5             # m, kürzeste Prüfstrecke
 REAKTION = 0.3              # s bis zur nächsten Planung: Scan beim Packen ~130 ms alt, Netz, ein Scan-Takt ~130 ms
 BREMSEN = 3.4               # m/s², gemessen im Fahrtest 17.12.2026 (langsame Stufe, Loslassen)
+RESERVE = 0.10              # m, so weit vor der Kollisionsstelle soll der Roboter stehen (v_grenze)
 MIN_STUECK = 0.02           # m, Pfadpunkte näher am vorigen werden übersprungen (Zittern am Pfadende, < RAND)
 LASER = (0.074, 0.0)        # m: Lidar im Fahrzeugframe (wie in v5.py)
 MAX_RANGE = 12.0            # m
@@ -47,6 +50,22 @@ def pruefstrecke(v):
     mindestens PRUEF_MIN."""
     v = abs(float(v))
     return max(PRUEF_MIN, v * REAKTION + v * v / (2 * BREMSEN))
+
+
+def v_grenze(frei_bis):
+    """Höchstes Tempo in m/s, bei dem der Roboter noch RESERVE vor der Kollisionsstelle anhalten kann:
+    v * REAKTION + v² / (2 * BREMSEN) = frei_bis - RESERVE, nach v aufgelöst. frei_bis = inf: keine Grenze (inf)."""
+    if frei_bis is None or not np.isfinite(frei_bis):
+        return np.inf
+    d = max(0.0, float(frei_bis) - RESERVE)
+    return BREMSEN * (np.sqrt(REAKTION ** 2 + 2 * d / BREMSEN) - REAKTION)
+
+
+def punkt_bei(weg, s):
+    """Punkt [2] auf dem Pfad (ab (0, 0)) nach s m Pfadlänge; hinter dem Ende der Endpunkt."""
+    p = np.vstack(([0.0, 0.0], np.asarray(weg, float)))
+    sl = np.r_[0.0, np.cumsum(np.hypot(*np.diff(p, axis=0).T))]
+    return np.array([np.interp(s, sl, p[:, 0]), np.interp(s, sl, p[:, 1])])
 
 
 def rechtecke(weg):
@@ -119,13 +138,16 @@ def waehle(wege, paket):
     ok = np.flatnonzero(fb >= waehle.pruefstrecke)
     ganz = int(np.isinf(fb).sum())
     if not len(ok):
-        waehle.frei_bis = None
+        waehle.frei_bis, waehle.v_grenze, waehle.kollision_xy = None, None, None
         waehle.info = f"frei 0/{len(wege)} auf {waehle.pruefstrecke:.2f} m"
         return None
     rest = np.linalg.norm(np.asarray(wege)[ok, -1] - np.asarray(paket["goal"], float), axis=1)
     i = int(ok[np.argmin(rest)])
     waehle.frei_bis = float(fb[i])
-    kollision = "bis Ende frei" if np.isinf(fb[i]) else f"Kollision nach {fb[i]:.2f} m"
+    waehle.v_grenze = float(v_grenze(fb[i]))
+    waehle.kollision_xy = None if np.isinf(fb[i]) else punkt_bei(wege[i], fb[i])
+    kollision = ("bis Ende frei" if np.isinf(fb[i])
+                 else f"Kollision nach {fb[i]:.2f} m, v_grenze {waehle.v_grenze:.2f} m/s")
     waehle.info = (f"frei {len(ok)}/{len(wege)} auf {waehle.pruefstrecke:.2f} m ({ganz} ganz), "
                    f"Rest zum Ziel {rest.min():.2f} m, {kollision}")
     return i
@@ -133,4 +155,6 @@ def waehle(wege, paket):
 
 waehle.info = ""
 waehle.frei_bis = None
+waehle.v_grenze = None
+waehle.kollision_xy = None
 waehle.pruefstrecke = PRUEF_MIN

@@ -85,3 +85,21 @@ Offline (gleiche Aufnahme, mit gemessenem v):
 
 Von den gewählten Pfaden sind 76 % ganz frei, die übrigen würden im Median nach 0,60 m kollidieren.
 Tests: Wand quer in 1,0 m, 1,5 m geradeaus: im Stand gewählt (Kollision nach 0,68 m), bei 1,42 m/s gesperrt.
+
+## Nachtrag 3: Tempogrenze aus dem Abstand zur Kollision (nur Anzeige)
+
+Aus `frei_bis` des gewählten Pfads berechnet `kollisionsfrei.py` das höchste Tempo, bei dem der Roboter noch 10 cm
+(`RESERVE`) vor der Kollisionsstelle anhalten kann:
+
+    v · 0,3 s + v² / (2 · 3,4 m/s²) = frei_bis − 0,10 m   →   v_grenze = 3,4 · (√(0,3² + 2 · (frei_bis − 0,10) / 3,4) − 0,3)
+
+| frei_bis | 0,3 m | 0,5 m | 0,68 m | 1,0 m | 2,0 m | ganz frei |
+|---|---|---|---|---|---|---|
+| v_grenze | 0,53 m/s | 0,92 m/s | 1,21 m/s | 1,66 m/s | 2,72 m/s | keine |
+
+Ein Zähler über mehrere Planungen ist nicht nötig: Kommt der Roboter einer Engstelle näher, sinkt `frei_bis` bei jeder
+Neuplanung und damit die Grenze. Ein Ziel hinter einer Wand begrenzt erst, wenn die Wand nahe ist.
+
+Anzeige: im Log (`…, Kollision nach 0.68 m, v_grenze 1.20 m/s`) und in RViz auf `/fm_paths`, Namespace `fm_kollision`:
+roter Punkt an der Kollisionsstelle des gewählten Pfads, darüber `v <= … m/s`. Wirkt nicht aufs Fahren (es gibt noch keinen
+Regler im Node). Später zu prüfen: Glättung (sofort bremsen, langsam schneller werden) und die Reserve.
