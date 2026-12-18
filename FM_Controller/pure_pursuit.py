@@ -26,6 +26,13 @@ Map-fixed paths (SLAM drift correction):
   slam_toolbox (via tf2). When SLAM corrects the odometry drift, the target
   points move in odom - the robot's pose never jumps.
 
+Enable (FM): the robot only drives while std_msgs/Bool True arrives on
+/fm_enable (GO/STOP button in RViz, telemetry/fm_dashboard.py, 5 Hz). After
+--enable-timeout (0.5 s) without a message, or on False, it stops. In path
+mode it also stops when no path arrived for --path-timeout (0.5 s); the FM
+node sends the chosen path with every scan. --no-enable switches the enable
+check off (old behaviour, e.g. for --test without the dashboard).
+
 Optional: --log run.csv writes pose, command and tracking error per step.
 The path being followed is republished on /pp_path for RViz.
 Ctrl+C always stops the robot.
@@ -41,7 +48,8 @@ try:
     from geometry_msgs.msg import PoseStamped, Twist
     from nav_msgs.msg import Odometry, Path
     from rclpy.node import Node
-    from rclpy.qos import DurabilityPolicy, QoSProfile
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+    from std_msgs.msg import Bool
     from rclpy.signals import SignalHandlerOptions
     from rclpy.time import Time
     from tf2_ros import Buffer, TransformException, TransformListener
@@ -51,7 +59,7 @@ except ImportError:
     rclpy = None
     Node = object
     PoseStamped = Twist = Odometry = Path = None
-    DurabilityPolicy = QoSProfile = SignalHandlerOptions = None
+    DurabilityPolicy = QoSProfile = SignalHandlerOptions = ReliabilityPolicy = Bool = None
     Time = Buffer = TransformListener = None
     TransformException = Exception
 
@@ -207,6 +215,12 @@ class PurePursuitNode(Node):
         self.viz_pub = self.create_publisher(Path, "/pp_path", latched)
         self.create_subscription(Odometry, args.odom_topic, self.on_odom, 10)
         self.create_subscription(Path, args.path_topic, self.on_path, 10)
+        # GO/STOP from the dashboard: heartbeat, best effort (like /fm_goal)
+        enable_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
+                                durability=DurabilityPolicy.VOLATILE)
+        self.create_subscription(Bool, "/fm_enable", self.on_enable, enable_qos)
+        self.enable_val, self.last_enable, self.was_enabled = False, 0.0, False
+        self.last_path = 0.0
         self.create_timer(1.0 / args.rate, self.step)
 
         # tf2: gives us the map -> odom correction published by slam_toolbox.
@@ -255,19 +269,30 @@ class PurePursuitNode(Node):
                 pts = to_world(pts, *tf)
             self.start_path(pts, frame)
 
+    def on_enable(self, msg):
+        self.enable_val, self.last_enable = bool(msg.data), time.time()
+
+    def enabled(self):
+        """GO from the dashboard, fresh (or the check is switched off)."""
+        if self.args.no_enable:
+            return True
+        return self.enable_val and time.time() - self.last_enable <= self.args.enable_timeout
+
     def on_path(self, msg: Path):
         if self.args.test:
             return
+        self.last_path = time.time()
         frame = msg.header.frame_id or "odom"
         pts = [(ps.pose.position.x, ps.pose.position.y) for ps in msg.poses]
         if not pts:
-            self.get_logger().warning("Empty path received - stopping.")
-            self.active = False
-            self.send(0.0, 0.0)
+            if self.active:
+                self.get_logger().warning("Empty path received - stopping.")
+                self.active = False
+                self.stop()
             return
-        self.start_path(pts, frame)
+        self.start_path(pts, frame, quiet=True)
 
-    def start_path(self, pts, frame):
+    def start_path(self, pts, frame, quiet=False):
         self.ref_path = resample(pts, self.core.spacing)
         self.path_frame = frame
         self.applied_tf = None
@@ -285,8 +310,10 @@ class PurePursuitNode(Node):
             ps.pose.orientation.w = 1.0
             viz.poses.append(ps)
         self.viz_pub.publish(viz)
-        self.get_logger().info(
-            f"Following new path with {len(self.ref_path)} points (frame '{frame}').")
+        log = self.get_logger().info
+        if quiet:   # FM: a new path with every scan, so log only every 5 s
+            log = lambda m: self.get_logger().info(m, throttle_duration_sec=5.0)
+        log(f"Following new path with {len(self.ref_path)} points (frame '{frame}').")
 
     def lookup_2d(self, target, source):
         """Latest target <- source transform as (x, y, yaw), or None."""
@@ -320,7 +347,20 @@ class PurePursuitNode(Node):
     # ---- control loop ----------------------------------------------------
 
     def step(self):
+        en = self.enabled()
+        if en != self.was_enabled:
+            self.get_logger().info("GO: enabled" if en else "STOP: not enabled (button, or no /fm_enable)")
+            if not en:
+                self.stop()
+            self.was_enabled = en
+        if not en:
+            return
         if not self.active:
+            return
+        if not self.args.test and time.time() - self.last_path > self.args.path_timeout:
+            self.active = False
+            self.stop()
+            self.get_logger().warning("No new path - stopping.")
             return
         if self.pose is None or time.time() - self.last_odom > self.args.odom_timeout:
             self.send(0.0, 0.0)
@@ -389,6 +429,12 @@ def main():
     p.add_argument("--odom-topic", default="/odom")
     p.add_argument("--path-topic", default="/fm_path")
     p.add_argument("--log", help="write a CSV log to this file")
+    p.add_argument("--enable-timeout", type=float, default=0.5,
+                   help="stop if no GO on /fm_enable for this long [s]")
+    p.add_argument("--path-timeout", type=float, default=0.5,
+                   help="path mode: stop if no new path for this long [s]")
+    p.add_argument("--no-enable", action="store_true",
+                   help="drive without the GO/STOP button (old behaviour)")
     args = p.parse_args()
 
     if rclpy is None:

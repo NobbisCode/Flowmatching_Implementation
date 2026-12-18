@@ -1,7 +1,8 @@
 # FM_Controller: Regler, der den gewählten FM-Pfad abfährt
 
-Ausgangspunkt (18.12.2026): `pure_pursuit.py`, unveränderte Kopie von `scripts/pure_pursuit.py` (Stand 09.12.2026,
-Commit `38ec5e5`). Das Original in `scripts/` bleibt, wie es ist. Weiterentwickelt wird hier.
+Ausgangspunkt (18.12.2026): `pure_pursuit.py`, Kopie von `scripts/pure_pursuit.py` (Stand 09.12.2026, Commit `38ec5e5`).
+Das Original in `scripts/` bleibt, wie es ist. Weiterentwickelt wird hier; dazugekommen sind GO/STOP und das
+Anhalten ohne neuen Pfad (unten).
 
 ## Was die Kopie heute kann
 
@@ -17,10 +18,37 @@ Start auf dem Roboter (neben `fmlaunch`):
 
     python3 FM_Controller/pure_pursuit.py --test line
 
-## Noch nicht angeschlossen
+## Mit dem FM-Planer fahren (seit 18.12.2026)
 
-- Der FM-Node (`collector/fm_pfade_node.py`) sendet den gewählten Pfad bisher nur als Marker auf `/fm_paths`, nicht als
-  `nav_msgs/Path` auf `/fm_path`. Der Regler bekommt also noch keine FM-Pfade.
+- Der FM-Node sendet bei jedem Scan den gewählten Pfad als `nav_msgs/Path` auf `/fm_path` (Frame `odom`), ohne
+  gewählten Pfad oder ohne Ziel einen leeren Pfad.
+- **GO/STOP in RViz:** Neben dem Roboter schwebt ein Knopf (Werkzeug Interact): grün „GO“ gibt den Regler frei, rot
+  „STOP“ hält ihn an. Das Dashboard (`telemetry/fm_dashboard.py`, startet mit `telemetry/open_rviz.sh`) sendet die
+  Freigabe alle 0,2 s auf `/fm_enable`. Startzustand ist immer STOP.
+- Der Regler fährt nur, wenn alles frisch ist, sonst sendet er einmal Stillstand:
+
+  | hält an, wenn … | im Test bis v = 0 |
+  |---|---|
+  | STOP gedrückt | nächster Regeltakt nach Ankunft (≤ 50 ms + WLAN; im Test mit 0,2-s-Takt 310 ms) |
+  | 0,5 s kein `/fm_enable` (Dashboard/RViz zu, WLAN weg) | 458 ms |
+  | 0,5 s kein neuer Pfad (FM-Node weg) | ~0,5 s |
+  | leerer Pfad (kein Ziel, kein Pfad frei) | 184 ms |
+  | Odometrie älter als 0,5 s | (wie bisher) |
+
+  Ohne GO sendet der Regler nichts auf `/cmd_vel` (stört die Fernsteuerung nicht).
+- `--no-enable` schaltet die Freigabe ab (altes Verhalten, z. B. `--test line` ohne Dashboard).
+
+Ablauf:
+
+| # | Wo | Befehl |
+|---|---|---|
+| 1 | Roboter | `fmlaunch` |
+| 2 | Roboter | `./fm_paths.sh --k 10` |
+| 3 | Roboter | `source /opt/ros/lyrical/setup.bash && python3 FM_Controller/pure_pursuit.py` |
+| 4 | PC | `telemetry/open_rviz.sh`, Ziel setzen, dann GO |
+
+## Noch offen
+
 - Die Tempogrenze `v_grenze` der Auswahl (`FM_Auswahl_V5/kollisionsfrei.py`) wird noch nicht genutzt.
 - Grenzen aus dem Fahrtest (langsame Stufe, `docs/fahrtest_maximalwerte_kurvenradius_2026-12-17.md`) sind noch nicht
-  eingetragen.
+  eingetragen; der Regler fährt höchstens 0,3 m/s und nur vorwärts (Ziel hinten: erst auf der Stelle drehen).

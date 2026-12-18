@@ -11,6 +11,8 @@ Zu jedem neuen Scan:
   4. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Zeitstempel des Scans):
      der gewählte dick und deckend (Namespace fm_auswahl), die anderen dünn und blass (fm_paths)
      Würde der gewählte Pfad später kollidieren: roter Punkt an der Stelle, darüber die Tempogrenze (fm_kollision)
+  5. Den gewählten Pfad bei jedem Scan als nav_msgs/Path auf /fm_path (Frame odom) für den Regler
+     (FM_Controller/pure_pursuit.py); ohne gewählten Pfad oder ohne Ziel einen leeren Pfad (Regler hält an)
      Dazu gelbe Punkte (Namespace fm_lidar_netz): der Lidar, wie ihn das Netz sieht, also ein Punkt pro Sektor.
      Die gelben Punkte kommen auch ohne Ziel, dann ohne Pfade.
 
@@ -32,7 +34,8 @@ from pathlib import Path
 import numpy as np
 import rclpy
 from builtin_interfaces.msg import Duration
-from geometry_msgs.msg import Point
+from geometry_msgs.msg import Point, PoseStamped
+from nav_msgs.msg import Path
 from visualization_msgs.msg import Marker, MarkerArray
 
 from fm_collect import DEFAULT_MODEL, MIN_RANGE, VEHICLE_FRAME, Collector, lidar_features, scan_to_grid
@@ -106,6 +109,7 @@ class PfadeNode(Collector):
         self.mod, self.model, self.cfg, self.model_dir, self.k = mod, model, cfg, model_dir, k
         self.seed = seed                # >= 0: immer dasselbe Startrauschen; < 0: bei jedem Scan neues
         self.pub = self.create_publisher(MarkerArray, "/fm_paths", 10)
+        self.pub_path = self.create_publisher(Path, "/fm_path", 10)    # gewählter Pfad für den Regler
         self.immer = immer
         self.waehle = waehle            # Auswahl: waehle(wege, paket) -> Nummer oder None
         self.gewaehlt = None            # Nummer des gewählten Pfads
@@ -121,6 +125,7 @@ class PfadeNode(Collector):
         pkg, reason = self.package_for_scan(self.cfg, self.model_dir)
         if pkg is None:
             self.ref = None
+            self.publish_path(None)     # leerer Pfad: Regler hält an
             # Sicherheit: DELETEALL nimmt alte Pfade sofort aus RViz, nicht erst nach 1 s
             self.pub.publish(MarkerArray(markers=[self.clear_marker()] + self.lidar_markers(self.scan_lidar())))
             self.get_logger().info(f"Kein Paket, keine Pfade: {reason}", throttle_duration_sec=5.0)
@@ -145,6 +150,7 @@ class PfadeNode(Collector):
             self.n_done += 1
         goal = pkg["goal"]
         self.publish(goal, pkg["lidar"])
+        self.publish_path(self.gewaehlt)
         if time.time() - self.t_last_log >= 5.0:
             netz = (f"Netz Ø {np.mean(self.t_net) * 1000:.1f} ms für {self.k} Pfade, Gründe: "
                     + ", ".join(f"{g} {n}" for g, n in self.gruende.items())) if self.t_net else "nichts geändert"
@@ -253,6 +259,22 @@ class PfadeNode(Collector):
         arr.markers += self.lidar_markers(lidar)
         self.pub.publish(arr)
 
+    def publish_path(self, i):
+        """Gewählten Pfad i (Frame odom, ab der Roboterposition bei der Planung) auf /fm_path senden, bei jedem Scan.
+        i = None oder keine Pfade: leerer Pfad, der Regler hält dann an."""
+        msg = Path()
+        msg.header.frame_id = ODOM_FRAME
+        msg.header.stamp = self.get_clock().now().to_msg()
+        if i is not None and self.wege_odom is not None:
+            wege, start = self.wege_odom
+            for x, y in [start] + [tuple(p) for p in wege[i]]:
+                ps = PoseStamped()
+                ps.header = msg.header
+                ps.pose.position.x, ps.pose.position.y = float(x), float(y)
+                ps.pose.orientation.w = 1.0
+                msg.poses.append(ps)
+        self.pub_path.publish(msg)
+
     def kollision_markers(self, life):
         """Roter Punkt, wo der gewählte Pfad kollidieren würde, darüber die Tempogrenze. Leer, wenn er frei ist."""
         if self.kollision is None:
@@ -297,7 +319,7 @@ def main():
     rclpy.init()
     node = PfadeNode(mod, model, cfg, args.model, args.k, args.goal, args.seed, args.immer, waehle)
     seed_txt = f"Seed {args.seed} (fest)" if args.seed >= 0 else "Seed neu je Scan"
-    node.get_logger().info(f"Modell {args.model}, K = {args.k}, {seed_txt}, Auswahl {args.auswahl}. Sendet Pfade auf /fm_paths, kein /cmd_vel.")
+    node.get_logger().info(f"Modell {args.model}, K = {args.k}, {seed_txt}, Auswahl {args.auswahl}. Sendet Pfade auf /fm_paths, den gewählten auf /fm_path, kein /cmd_vel.")
     try:
         while rclpy.ok():
             rclpy.spin_once(node, timeout_sec=0.05)
