@@ -1,0 +1,5 @@
+<library path="fm_rviz_tools">
+  <class name="fm_rviz_tools/GoStop" type="fm_rviz_tools::GoStopTool" base_class_type="rviz_common::Tool">
+    <description>GO/STOP für den FM-Regler: Klick schaltet die Freigabe um (Taste g).</description>
+  </class>
+</library>

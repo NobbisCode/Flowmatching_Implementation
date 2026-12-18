@@ -3,6 +3,7 @@
 #   - Karte (blass), Lidar (rot), Roboter, Fahrspur, FM-Pfade
 #   - Ziel-Dashboard (telemetry/fm_dashboard.py) läuft im Hintergrund mit:
 #     p + Klick auf die Karte -> Popup "Als Ziel setzen" / "Punkt verwerfen"; Klick auf das blaue Ziel löscht es
+#   - GO/STOP für den Regler: Knopf oben in der Werkzeugleiste (Taste g), Plugin telemetry/fm_rviz_tools
 #
 # Sicherheit: Wird RViz geschlossen (oder hier Ctrl+C), beendet das Skript das Dashboard. Das nimmt das Ziel
 # zurück, und der Roboter rechnet keine neuen Pfade mehr.
@@ -31,6 +32,19 @@ if [[ -n "$PC_IP" ]]; then
     echo "==> Fast DDS: UDP nur über $PC_IP (nicht 127.0.0.1), lokal Shared Memory"
 else
     echo "WARNUNG: keine Route zum Roboter, Fast DDS bleibt bei der Standardkonfiguration" >&2
+fi
+
+# GO/STOP-Knopf in der Werkzeugleiste: RViz-Plugin telemetry/fm_rviz_tools (C++), gebaut nach ~/.cache.
+# colcon baut nur neu, wenn sich etwas geändert hat (erstes Mal rund 2 min). Schlägt der Build fehl, startet RViz
+# trotzdem, nur ohne Knopf.
+FM_TOOLS=$HOME/.cache/fm_rviz_tools
+echo "==> Baue GO/STOP-Knopf (fm_rviz_tools) ..."
+mkdir -p "$FM_TOOLS"
+if (cd "$FM_TOOLS" && colcon build --base-paths "$HERE/fm_rviz_tools" --build-base "$FM_TOOLS/build" --install-base "$FM_TOOLS/install" \
+    >/tmp/fm_rviz_tools_build.log 2>&1); then
+    set +u; source "$FM_TOOLS/install/setup.bash"; set -u
+else
+    echo "WARNUNG: GO/STOP-Knopf nicht gebaut, siehe /tmp/fm_rviz_tools_build.log" >&2
 fi
 
 echo "==> Prüfe, ob die Roboter-Topics per DDS sichtbar sind ..."

@@ -15,16 +15,18 @@ Der Collector auf dem Roboter verwirft es nach 1 s ohne Nachricht. Beim Beenden 
 open_rviz.sh) und bei "Ziel löschen" geht "kein Ziel" (NaN) raus, dann stoppt der Roboter sofort.
 
 Regler freigeben (GO/STOP):
-  Neben dem Roboter schwebt ein Knopf (Werkzeug Interact): grün „GO“ = Regler steht, Klick gibt ihn frei;
-  rot „STOP“ = Regler fährt, Klick hält ihn an. Die Freigabe geht als Herzschlag alle 0,2 s auf /fm_enable
+  Knopf oben in der RViz-Werkzeugleiste neben Publish Point (Plugin telemetry/fm_rviz_tools, Taste g): grün „GO“ =
+  Regler steht, Klick gibt ihn frei; rot „STOP“ = Regler fährt, Klick hält ihn an. Der Knopf sendet nur den Wunsch
+  auf /fm_enable_request, das Dashboard entscheidet. Die Freigabe geht als Herzschlag alle 0,2 s auf /fm_enable
   (best effort, False = STOP). Der Regler (FM_Controller/pure_pursuit.py) fährt nur, solange True ankommt; nach 0,5 s
   ohne Nachricht hält er an. Beim Beenden des Dashboards geht STOP raus.
 
 Topics:
   ein   /clicked_point    geometry_msgs/PointStamped    aus RViz (Frame map)
   aus   /fm_goal          geometry_msgs/PointStamped    aktives Ziel (Frame map), 5 Hz; NaN = kein Ziel
+  ein   /fm_enable_request std_msgs/Bool                Wunsch vom GO/STOP-Knopf in RViz
   aus   /fm_enable        std_msgs/Bool                 Freigabe für den Regler, 5 Hz; False = STOP
-  aus   /fm_goal_im/...   Interactive Markers           Kandidat und Ziel mit Menü, GO/STOP-Knopf
+  aus   /fm_goal_im/...   Interactive Markers           Kandidat und Ziel mit Menü
 
     python3 telemetry/fm_dashboard.py
 """
@@ -47,8 +49,6 @@ HEARTBEAT_S = 0.2       # so oft geht das aktive Ziel raus (Collector: verwirft 
 GOAL_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
 
 YELLOW, BLUE = (1.0, 0.85, 0.0), (0.65, 0.87, 1.0)   # Ziel: Hellblau #a6ddff, heller als die Pfade
-GREEN, RED = (0.1, 0.8, 0.2), (0.9, 0.1, 0.1)
-KNOPF_XY = (0.0, 0.8)   # m, GO/STOP-Knopf links neben dem Roboter (Frame base_link, fährt mit)
 HIT_M = 0.3             # Klick mit p so nah an einem Punkt = diesen Punkt entfernen
 # Popup-Farben: Dunkelblau, Hellblau, Weiß
 BG, ACCENT, FG = "#000323", "#a6ddff", "#ffffff"
@@ -108,7 +108,7 @@ class Dashboard(Node):
         self.pub_goal = self.create_publisher(PointStamped, "/fm_goal", GOAL_QOS)
         self.enabled = False     # GO/STOP für den Regler, startet immer mit STOP
         self.pub_enable = self.create_publisher(Bool, "/fm_enable", GOAL_QOS)
-        self.show_knopf()
+        self.create_subscription(Bool, "/fm_enable_request", lambda m: self.set_enabled(bool(m.data)), 5)
         self.create_subscription(PointStamped, "/clicked_point", self.on_click, 10)
         self.create_timer(HEARTBEAT_S, self.heartbeat)
 
@@ -167,10 +167,6 @@ class Dashboard(Node):
             self.clear_goal()
 
     # ── GO/STOP ─────────────────────────────────────────────────────────────
-    def on_knopf(self, fb):
-        if fb.event_type == InteractiveMarkerFeedback.BUTTON_CLICK:
-            self.set_enabled(not self.enabled)
-
     def set_enabled(self, an):
         self.enabled = an
         msg = Bool(data=an)
@@ -178,35 +174,7 @@ class Dashboard(Node):
             self.pub_enable.publish(msg)
             if not an:
                 time.sleep(0.02)
-        self.show_knopf()
         self.get_logger().info("Regler freigegeben (GO)" if an else "Regler angehalten (STOP)")
-
-    def show_knopf(self):
-        """GO (grün, Regler steht) oder STOP (rot, Regler fährt) neben dem Roboter, Klick schaltet um."""
-        im = InteractiveMarker()
-        im.header.frame_id = "base_link"
-        im.name, im.scale = "regler", 0.5
-        im.description = "STOP (Regler fährt)" if self.enabled else "GO (Regler steht)"
-        im.pose.position.x, im.pose.position.y, im.pose.position.z = KNOPF_XY[0], KNOPF_XY[1], 0.2
-        im.pose.orientation.w = 1.0
-        box = Marker()
-        box.type = Marker.CUBE
-        box.scale.x, box.scale.y, box.scale.z = 0.35, 0.35, 0.1
-        box.color.r, box.color.g, box.color.b = RED if self.enabled else GREEN
-        box.color.a = 1.0
-        text = Marker()
-        text.type = Marker.TEXT_VIEW_FACING
-        text.text = "STOP" if self.enabled else "GO"
-        text.pose.position.z = 0.15
-        text.scale.z = 0.18
-        text.color.r = text.color.g = text.color.b = text.color.a = 1.0
-        ctrl = InteractiveMarkerControl()
-        ctrl.interaction_mode = InteractiveMarkerControl.BUTTON
-        ctrl.always_visible = True
-        ctrl.markers += [box, text]
-        im.controls.append(ctrl)
-        self.server.insert(im, feedback_callback=self.on_knopf)
-        self.server.applyChanges()
 
     def heartbeat(self):
         self.pub_enable.publish(Bool(data=self.enabled))

@@ -149,6 +149,7 @@ Visualization Manager:
       Single click: true
       Topic:
         Value: /clicked_point
+    - Class: fm_rviz_tools/GoStop
   Transformation:
     Current:
       Class: rviz_default_plugins/TF

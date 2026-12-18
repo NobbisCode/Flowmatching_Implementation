@@ -22,8 +22,10 @@ Start auf dem Roboter (neben `fmlaunch`):
 
 - Der FM-Node sendet bei jedem Scan den gewählten Pfad als `nav_msgs/Path` auf `/fm_path` (Frame `odom`), ohne
   gewählten Pfad oder ohne Ziel einen leeren Pfad.
-- **GO/STOP in RViz:** Neben dem Roboter schwebt ein Knopf (Werkzeug Interact): grün „GO“ gibt den Regler frei, rot
-  „STOP“ hält ihn an. Das Dashboard (`telemetry/fm_dashboard.py`, startet mit `telemetry/open_rviz.sh`) sendet die
+- **GO/STOP in RViz:** Knopf oben in der Werkzeugleiste neben Publish Point (Taste g): grün „GO“ gibt den Regler frei,
+  rot „STOP“ hält ihn an, grau „GO (kein Dashboard)“ = keine Freigabe möglich. RViz-Plugin `telemetry/fm_rviz_tools`
+  (C++), `telemetry/open_rviz.sh` baut es beim Start nach `~/.cache/fm_rviz_tools`. Der Knopf sendet nur den Wunsch
+  auf `/fm_enable_request`. Das Dashboard (`telemetry/fm_dashboard.py`, startet mit `telemetry/open_rviz.sh`) sendet die
   Freigabe alle 0,2 s auf `/fm_enable`. Startzustand ist immer STOP.
 - Der Regler fährt nur, wenn alles frisch ist, sonst sendet er einmal Stillstand:
 
