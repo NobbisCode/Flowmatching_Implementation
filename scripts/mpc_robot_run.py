@@ -1,21 +1,11 @@
 #!/usr/bin/env python3
 """
 mpc_robot_run.py
-Echter MPC-Path-Follower für AgileX Scout Mini / ROS 2.
+das ist ein Echter MPC-Path-Follower für AgileX Scout Mini / ROS 2.
 
 Ausführung auf dem Scout Mini:
     source /opt/ros/<deine_ros_distro>/setup.bash
     python3 mpc_robot_run.py --go --viz --path s_curve
-
-WICHTIG:
-- Dieses Programm enthält KEINE Robotersimulation.
-- Der Roboterzustand kommt aus /odom und TF (map -> base frame).
-- /map wird für die Karte und eine einfache Pfad-Kollisionsprüfung verwendet.
-- /scan wird für einen einfachen Front-Stop verwendet.
-- /cmd_vel erhält Twist(linear.x=v, angular.z=omega).
-- Der Scout-Treiber übernimmt die Umrechnung auf die Antriebe.
-- Dies ist kein zertifiziertes Sicherheitssystem und keine vollständige
-  Hindernisumfahrung. Bei Hindernis im Frontsektor wird nur gestoppt.
 """
 
 from __future__ import annotations

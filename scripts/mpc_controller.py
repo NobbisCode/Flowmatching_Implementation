@@ -2,10 +2,8 @@
 """
 mpc_controller.py
 Reiner MPC-Kern für den realen AgileX Scout Mini.
-
-WICHTIG:
 - Das kinematische Unicycle-Modell ist das Vorhersagemodell des MPC,
-  keine Simulation des realen Roboters.
+  keine Simulation des realen Roboters:)
 - Der reale Zustand kommt ausschließlich aus ROS 2 /odom + TF.
 - Stellgrößen sind v [m/s] und omega [rad/s].
 - /cmd_vel wird als Twist veröffentlicht. Die Umrechnung auf die
