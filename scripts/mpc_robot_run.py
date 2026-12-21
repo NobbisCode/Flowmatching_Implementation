@@ -1,27 +1,19 @@
 #!/usr/bin/env python3
 """
 mpc_robot_run.py
-Echter MPC-Path-Follower für AgileX Scout Mini / ROS 2.
+das ist ein Echter MPC-Path-Follower für AgileX Scout Mini / ROS 2.
 
 Ausführung auf dem Scout Mini:
     source /opt/ros/<deine_ros_distro>/setup.bash
     python3 mpc_robot_run.py --go --viz --path s_curve
-
-WICHTIG:
-- Dieses Programm enthält KEINE Robotersimulation.
-- Der Roboterzustand kommt aus /odom und TF (map -> base frame).
-- /map wird für die Karte und eine einfache Pfad-Kollisionsprüfung verwendet.
-- /scan wird für einen einfachen Front-Stop verwendet.
-- /cmd_vel erhält Twist(linear.x=v, angular.z=omega).
-- Der Scout-Treiber übernimmt die Umrechnung auf die Antriebe.
-- Dies ist kein zertifiziertes Sicherheitssystem und keine vollständige
-  Hindernisumfahrung. Bei Hindernis im Frontsektor wird nur gestoppt.
+    python3 mpc_robot_run.py --go --viz --fm --vmax 0.10
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+from collections import deque
 import math
 import os
 import sys
@@ -67,6 +59,9 @@ class ScoutMPCNode(Node):
         self.odom_rx = None
         self.map_rx = None
         self.scan_rx = None
+        self.fm_path = None
+        self.fm_path_rx = None
+        self.fm_path_seq = 0
 
         self.cmd_pub = self.create_publisher(Twist, args.cmd_topic, 10)
 
@@ -87,6 +82,9 @@ class ScoutMPCNode(Node):
         self.scan_sub = self.create_subscription(
             LaserScan, args.scan_topic, self._scan_cb, qos_profile_sensor_data
         )
+        self.fm_sub = self.create_subscription(
+            Path, args.fm_topic, self._fm_cb, 10
+        ) if args.fm else None
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -110,21 +108,62 @@ class ScoutMPCNode(Node):
         self.scan_msg = msg
         self.scan_rx = time.monotonic()
 
+    def _fm_cb(self, msg):
+        if len(msg.poses) < 2:
+            self.fm_path = None
+            self.fm_path_rx = time.monotonic()
+            self.fm_path_seq += 1
+            return
+        if msg.header.frame_id != "odom":
+            self.fm_path = None
+            self.fm_path_rx = time.monotonic()
+            self.fm_path_seq += 1
+            return
+        if self.odom_msg is not None and self.odom_msg.header.frame_id != "odom":
+            self.fm_path = None
+            self.fm_path_rx = time.monotonic()
+            self.fm_path_seq += 1
+            return
+        self.fm_path = np.asarray([
+            [pose.pose.position.x, pose.pose.position.y] for pose in msg.poses
+        ], dtype=float)
+        self.fm_path_rx = time.monotonic()
+        self.fm_path_seq += 1
+
     def spin_some(self):
         rclpy.spin_once(self, timeout_sec=0.0)
 
     def wait_ready(self, timeout_sec=30.0):
-        print("\nWarte auf /odom, /map, /scan und TF ...")
+        print("\nWarte auf /odom, /scan und FM-Pfad ..." if self.args.fm else
+              "\nWarte auf /odom, /map, /scan und TF ...")
         print(f"  Odom: {self.args.odom_topic}")
-        print(f"  Map:  {self.args.map_topic}")
+        if not self.args.fm:
+            print(f"  Map:  {self.args.map_topic}")
+        else:
+            print(f"  FM:   {self.args.fm_topic} (nav_msgs/Path, Frame odom)")
         print(f"  Scan: {self.args.scan_topic}")
         start = time.monotonic()
         last_tf_error = None
 
         while rclpy.ok() and time.monotonic() - start < timeout_sec:
             rclpy.spin_once(self, timeout_sec=0.05)
-            if self.odom_msg is None or self.map_msg is None or self.scan_msg is None:
+            if (self.odom_msg is None or self.scan_msg is None or
+                    (not self.args.fm and self.map_msg is None)):
                 continue
+            if self.args.fm and self.fm_path is None:
+                continue
+            if self.args.fm:
+                pose_msg = self.odom_msg.pose.pose
+                q = pose_msg.orientation
+                yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
+                                 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+                pose = np.array([pose_msg.position.x, pose_msg.position.y,
+                                 wrap_angle(yaw)], dtype=float)
+                print("\nROS-Daten und ausgewählter FM-Pfad verfügbar.")
+                print("  Regelungsframe: odom")
+                print(f"  Startpose: x={pose[0]:.2f} m, y={pose[1]:.2f} m, "
+                      f"yaw={math.degrees(pose[2]):.1f} deg")
+                return pose
             if not self.base_frame:
                 continue
             try:
@@ -141,6 +180,11 @@ class ScoutMPCNode(Node):
             except TransformException as exc:
                 last_tf_error = exc
 
+        if self.args.fm:
+            raise RuntimeError(
+                "ROS-Daten oder aktueller /fm_path nicht rechtzeitig verfügbar "
+                f"(Timeout {timeout_sec:.1f} s)."
+            )
         raise RuntimeError(
             "ROS-Daten/TF nicht rechtzeitig verfügbar. "
             f"Letzter TF-Fehler: {last_tf_error!r}"
@@ -164,6 +208,16 @@ class ScoutMPCNode(Node):
         if age > self.args.odom_timeout:
             raise RuntimeError(f"Odometrie veraltet ({age:.2f} s).")
 
+        twist = self.odom_msg.twist.twist
+        if self.args.fm:
+            pose_msg = self.odom_msg.pose.pose
+            q = pose_msg.orientation
+            yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
+                             1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+            pose = np.array([pose_msg.position.x, pose_msg.position.y,
+                             wrap_angle(yaw)], dtype=float)
+            return pose, float(twist.linear.x), float(twist.angular.z)
+
         if self.map_msg is None or self.map_rx is None:
             raise RuntimeError("Keine SLAM-Karte empfangen.")
 
@@ -175,8 +229,20 @@ class ScoutMPCNode(Node):
             raise RuntimeError(f"TF map->base nicht verfügbar: {exc}") from exc
 
         pose = self._pose_from_transform(tf)
-        twist = self.odom_msg.twist.twist
         return pose, float(twist.linear.x), float(twist.angular.z)
+
+    def get_odom_pose(self):
+        if self.odom_msg is None or self.odom_rx is None:
+            raise RuntimeError("Keine Odometrie für Rückzug verfügbar.")
+        age = time.monotonic() - self.odom_rx
+        if age > self.args.odom_timeout:
+            raise RuntimeError(f"Odometrie für Rückzug veraltet ({age:.2f} s).")
+        pose_msg = self.odom_msg.pose.pose
+        q = pose_msg.orientation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
+                         1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        return np.array([pose_msg.position.x, pose_msg.position.y,
+                         wrap_angle(yaw)], dtype=float)
 
     def front_obstacle_distance(self):
         if self.scan_msg is None or self.scan_rx is None:
@@ -198,6 +264,142 @@ class ScoutMPCNode(Node):
         if not np.any(valid):
             return float("inf")
         return float(np.min(ranges[valid]))
+
+    def scan_obstacles_world(self, pose):
+        """Return valid 360-degree LiDAR returns in the current pose frame."""
+        if self.scan_msg is None or self.scan_rx is None:
+            raise RuntimeError("Kein LiDAR-Scan für Rückwärtsprüfung verfügbar.")
+        age = time.monotonic() - self.scan_rx
+        if age > self.args.scan_timeout:
+            raise RuntimeError(f"LiDAR-Scan für Rückwärtsprüfung veraltet ({age:.2f} s).")
+
+        scan = self.scan_msg
+        ranges = np.asarray(scan.ranges, dtype=float)
+        angles = scan.angle_min + np.arange(len(ranges)) * scan.angle_increment
+        valid = (np.isfinite(ranges) & (ranges >= max(scan.range_min, 0.05)) &
+                 (ranges <= scan.range_max))
+        if not np.any(valid):
+            raise RuntimeError("LiDAR liefert keine gültigen Echos für Rückwärtsprüfung.")
+
+        r, a = ranges[valid], angles[valid]
+        # SYSTEM.md: laser_frame liegt 7,4 cm vor base_link, ohne Rotation.
+        local_x = 0.074 + r * np.cos(a)
+        local_y = r * np.sin(a)
+        c, s = math.cos(float(pose[2])), math.sin(float(pose[2]))
+        return np.column_stack((pose[0] + c * local_x - s * local_y,
+                                pose[1] + s * local_x + c * local_y))
+
+    @staticmethod
+    def sampled_route(points, spacing=0.05):
+        points = np.asarray(points, dtype=float)
+        if points.ndim != 2 or points.shape[1] != 2 or len(points) < 2:
+            return np.empty((0, 2), dtype=float)
+        segment_lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
+        arc = np.r_[0.0, np.cumsum(segment_lengths)]
+        if arc[-1] < 1e-4:
+            return points[:1]
+        samples = np.r_[np.arange(0.0, arc[-1], spacing), arc[-1]]
+        return np.column_stack((np.interp(samples, arc, points[:, 0]),
+                                np.interp(samples, arc, points[:, 1])))
+
+    def recovery_route_clear(self, route, pose):
+        obstacles = self.scan_obstacles_world(pose)
+        samples = self.sampled_route(route)
+        if len(samples) < 2:
+            return False
+        # Circular Scout footprint (0.30 m) plus the agreed 0.10 m clearance.
+        clearance = 0.40
+        d2 = np.sum((samples[:, None, :] - obstacles[None, :, :]) ** 2, axis=2)
+        return bool(float(np.min(d2)) > clearance ** 2)
+
+    def recover_backtrack(self, history, current_pose):
+        """Back up along the recorded safe odometry trail, then stop."""
+        for _ in range(3):
+            self.publish_cmd(0.0, 0.0)
+            rclpy.spin_once(self, timeout_sec=0.0)
+            time.sleep(0.05)
+        if len(history) < 2:
+            print("Rückzug nicht möglich: keine gespeicherte sichere Spur.")
+            return False
+
+        now = time.monotonic()
+        target_time = now - self.args.recovery_history
+        candidates = [entry for entry in history if entry[0] <= target_time]
+        target = candidates[-1] if candidates else history[0]
+        target_pose = target[1]
+        target_distance = float(np.linalg.norm(current_pose[:2] - target_pose[:2]))
+        if target_distance < self.args.recovery_min_distance:
+            print("Rückzug nicht nötig: gespeicherte sichere Pose liegt direkt hier.")
+            return False
+
+        safe_history = [entry[1] for entry in history if entry[0] >= target[0]]
+        route = np.vstack((np.asarray(current_pose[:2]),
+                           np.asarray([pose[:2] for pose in reversed(safe_history)])))
+        # Drop points closer than 2 cm to avoid unstable nearest-point selection.
+        keep = np.r_[True, np.linalg.norm(np.diff(route, axis=0), axis=1) >= 0.02]
+        route = route[keep]
+        if len(route) < 2:
+            print("Rückzug nicht möglich: gespeicherte Spur ist zu kurz.")
+            return False
+
+        try:
+            if not self.recovery_route_clear(route, current_pose):
+                print("Rückzug gesperrt: Hindernis im gespeicherten Rückweg.")
+                return False
+        except RuntimeError as exc:
+            print(f"Rückzug gesperrt: {exc}")
+            return False
+
+        print(f"Rückzug auf sichere Pose X(k-1), etwa {target_distance:.2f} m.")
+
+        route_arc = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(route, axis=0), axis=1))]
+        target_xy = route[-1]
+        start = time.monotonic()
+        next_tick = start
+        route_index = 0
+        while rclpy.ok() and time.monotonic() - start < self.args.recovery_max_time:
+            rclpy.spin_once(self, timeout_sec=0.0)
+            try:
+                pose = self.get_odom_pose()
+                remaining_route = np.vstack((pose[:2], route[route_index:]))
+                if not self.recovery_route_clear(remaining_route, pose):
+                    print("Rückzug abgebrochen: Rückweg ist nicht mehr frei.")
+                    return False
+            except Exception as exc:
+                print(f"Rückzug abgebrochen: Sensordaten nicht sicher ({exc}).")
+                return False
+
+            if float(np.linalg.norm(pose[:2] - target_xy)) <= self.args.recovery_goal_tolerance:
+                self.publish_cmd(0.0, 0.0)
+                print("Sichere vorherige Pose erreicht; Roboter bleibt stehen.")
+                return True
+
+            nearest = route_index + int(np.argmin(np.linalg.norm(
+                route[route_index:] - pose[:2], axis=1
+            )))
+            route_index = max(route_index, nearest)
+            look_arc = min(route_arc[-1], route_arc[route_index] + self.args.recovery_lookahead)
+            look_idx = int(np.clip(np.searchsorted(route_arc, look_arc), 0, len(route) - 1))
+            look = route[look_idx]
+            dx, dy = look[0] - pose[0], look[1] - pose[1]
+            rear_yaw = wrap_angle(pose[2] + np.pi)
+            alpha = wrap_angle(math.atan2(dy, dx) - rear_yaw)
+            speed = min(self.args.recovery_speed, self.args.vmax)
+            omega = float(np.clip(2.0 * speed * math.sin(alpha) /
+                                  max(self.args.recovery_lookahead, 0.05),
+                                  -self.args.recovery_max_w,
+                                  self.args.recovery_max_w))
+            self.publish_cmd(-speed, omega)
+
+            next_tick += 0.05
+            delay = next_tick - time.monotonic()
+            if delay > 0.0:
+                time.sleep(delay)
+            else:
+                next_tick = time.monotonic()
+
+        print("Rückzug abgebrochen: Zeitlimit erreicht, Roboter bleibt stehen.")
+        return False
 
     def publish_cmd(self, v, omega):
         msg = Twist()
@@ -334,9 +536,11 @@ def build_cli():
                    help="MPC-Topics für RViz2 veröffentlichen")
 
     source = p.add_mutually_exclusive_group()
+    source.add_argument("--fm", action="store_true",
+                        help="Ausgewählten FM-Pfad aus /fm_paths in odom verfolgen")
     source.add_argument("--csv", help="CSV mit x,y-Wegpunkten")
     source.add_argument("--path", choices=["straight", "curve", "s_curve", "slalom"],
-                        default="straight", help="Generierter Pfad")
+                        help="Generierter Testpfad")
 
     p.add_argument("--path-frame", choices=["start", "map"], default="start",
                    help="'start': lokal ab Startpose; 'map': CSV-Koordinaten direkt in map")
@@ -356,11 +560,28 @@ def build_cli():
     p.add_argument("--scan-timeout", type=float, default=0.70)
     p.add_argument("--odom-timeout", type=float, default=0.50)
     p.add_argument("--map-timeout", type=float, default=5.0)
+    p.add_argument("--recovery-history", type=float, default=1.0,
+                   help="Zeitfenster sicherer Odometrie-Spur für Rückzug [s]")
+    p.add_argument("--recovery-speed", type=float, default=0.06,
+                   help="Langsame Rückwärtsgeschwindigkeit [m/s]")
+    p.add_argument("--recovery-max-time", type=float, default=3.0,
+                   help="Maximale Dauer des Rückzugs [s]")
+    p.add_argument("--recovery-min-distance", type=float, default=0.08,
+                   help="Kleinste Rückzugsstrecke [m]")
+    p.add_argument("--recovery-goal-tolerance", type=float, default=0.06,
+                   help="Abstand zum gespeicherten Rückzugspunkt [m]")
+    p.add_argument("--recovery-lookahead", type=float, default=0.18,
+                   help="Vorausschau beim Rückwärtsfolgen der gespeicherten Spur [m]")
+    p.add_argument("--recovery-max-w", type=float, default=0.25,
+                   help="Maximale Drehrate während des Rückzugs [rad/s]")
 
     p.add_argument("--cmd-topic", default="/cmd_vel")
     p.add_argument("--odom-topic", default="/odom")
     p.add_argument("--map-topic", default="/map")
     p.add_argument("--scan-topic", default="/scan")
+    p.add_argument("--fm-topic", default="/fm_path")
+    p.add_argument("--fm-timeout", type=float, default=1.0,
+                   help="Anhalten, wenn der ausgewählte FM-Pfad älter ist [s]")
     p.add_argument("--map-frame", default="map")
     p.add_argument("--base-frame", default="")
 
@@ -402,15 +623,27 @@ def main():
         raise SystemExit("--wmax muss für die erste reale Inbetriebnahme in (0, 0.60] liegen.")
     if args.obstacle_stop <= 0.0:
         raise SystemExit("--obstacle-stop muss positiv sein.")
+    if args.fm_timeout <= 0.0:
+        raise SystemExit("--fm-timeout muss positiv sein.")
+    if args.recovery_history <= 0.0 or args.recovery_max_time <= 0.0:
+        raise SystemExit("--recovery-history und --recovery-max-time müssen positiv sein.")
+    if not (0.0 < args.recovery_speed <= 0.30):
+        raise SystemExit("--recovery-speed muss in (0, 0.30] liegen.")
+    if (args.recovery_min_distance < 0.0 or args.recovery_goal_tolerance <= 0.0 or
+            args.recovery_lookahead <= 0.0 or args.recovery_max_w <= 0.0):
+        raise SystemExit("Rückzugsabstände und --recovery-max-w müssen positiv sein.")
     if args.track_width < 0.0:
         raise SystemExit("--track-width darf nicht negativ sein.")
 
-    if args.csv:
+    if args.fm:
+        path_input = None
+        print(f"FM-Modus: ausgewählten Pfad aus {args.fm_topic} verfolgen")
+    elif args.csv:
         path_input = load_path_csv(args.csv, smooth=args.smooth_csv)
         print(f"CSV-Pfad geladen: {args.csv} ({len(path_input)} Punkte)")
     else:
         path_input = make_path(
-            args.path, length=args.length,
+            args.path or "straight", length=args.length,
             amplitude=args.amplitude, wave=args.wave
         )
         print(f"Pfad erzeugt: {args.path} ({len(path_input)} Punkte)")
@@ -435,14 +668,20 @@ def main():
         node = ScoutMPCNode(args)
         start_pose = node.wait_ready(args.ready_timeout)
 
-        if args.path_frame == "start":
+        if args.fm:
+            path_map = np.asarray(node.fm_path, dtype=float)
+            path_frame = "odom"
+        elif args.path_frame == "start":
             path_map = transform_local_path_to_map(path_input, start_pose)
+            path_frame = node.map_frame
         else:
             path_map = np.asarray(path_input, dtype=float)
+            path_frame = node.map_frame
 
         controller.set_path(path_map)
 
-        clear, hit = node.path_has_occupied_cells(path_map)
+        clear, hit = (node.path_has_occupied_cells(path_map) if not args.fm
+                      else (True, None))
         if not clear:
             x, y, value = hit
             raise RuntimeError(
@@ -451,15 +690,16 @@ def main():
             )
 
         print("\n--- Fahrkonfiguration ---")
-        print(f"Frame:              {node.map_frame}")
-        print(f"Pfad-Frame:         {args.path_frame}")
+        print(f"Frame:              {path_frame}")
+        print(f"Pfad-Frame:         {'fm_auswahl / odom' if args.fm else args.path_frame}")
         print(f"Pfadlänge:          {controller.s[-1]:.2f} m")
         print(f"Pfad-X:             {path_map[:,0].min():.2f} bis {path_map[:,0].max():.2f} m")
         print(f"Pfad-Y:             {path_map[:,1].min():.2f} bis {path_map[:,1].max():.2f} m")
         print(f"Max. v:             {args.vmax:.2f} m/s")
         print(f"Max. omega:         {args.wmax:.2f} rad/s")
         print(f"LiDAR Front-Stop:   {args.obstacle_stop:.2f} m")
-        print("Pfadprüfung:        keine belegte Karten-Zelle auf der Mittellinie gefunden")
+        print("Pfadprüfung:        FM-Pfad kommt aus /fm_paths" if args.fm else
+              "Pfadprüfung:        keine belegte Karten-Zelle auf der Mittellinie gefunden")
         if args.track_width > 0.0:
             print(f"Spurweite Diagnose: {args.track_width:.3f} m")
         else:
@@ -467,12 +707,15 @@ def main():
         print("Hinweis: /cmd_vel wird NICHT in Radgeschwindigkeiten umgerechnet; "
               "das übernimmt der Scout-Treiber.")
 
-        viz = RvizPublisher(node, path_map, node.map_frame) if args.viz else None
+        viz = RvizPublisher(node, path_map, path_frame) if args.viz else None
 
         print("\nSICHERHEITSKONTROLLE:")
         print("- Roboter steht auf freier, ebener Fläche.")
         print("- Räder/Antriebe sind korrekt freigegeben; Not-Aus ist erreichbar.")
-        print("- Fahrbereich ist frei und durchgehend innerhalb der SLAM-Karte.")
+        if args.fm:
+            print("- FM-Pfad und Roboterpose verwenden beide den Frame odom.")
+        else:
+            print("- Fahrbereich ist frei und durchgehend innerhalb der SLAM-Karte.")
         print("- LiDAR zeigt nach vorne; Frontsektor ist korrekt ausgerichtet.")
         print("- Ersttest mit 0.10 m/s und abgesperrtem Bereich durchführen.")
         input("\nENTER = echten Scout Mini starten, Strg+C = abbrechen: ")
@@ -491,11 +734,36 @@ def main():
             "v_left_diagnostic_mps", "v_right_diagnostic_mps",
         ])
 
+        # input() blocks ROS callbacks. Refresh odometry and LiDAR before
+        # seeding the recovery history or entering the control loop.
+        fresh_deadline = time.monotonic() + max(1.0, 3.0 * args.odom_timeout)
+        while rclpy.ok() and time.monotonic() < fresh_deadline:
+            rclpy.spin_once(node, timeout_sec=0.05)
+            fresh_now = time.monotonic()
+            odom_fresh = (node.odom_rx is not None and
+                          fresh_now - node.odom_rx <= args.odom_timeout)
+            scan_fresh = (node.scan_rx is not None and
+                          fresh_now - node.scan_rx <= args.scan_timeout)
+            fm_fresh = (not args.fm or
+                        (node.fm_path is not None and node.fm_path_rx is not None and
+                         fresh_now - node.fm_path_rx <= args.fm_timeout))
+            if odom_fresh and scan_fresh and fm_fresh:
+                break
+        else:
+            raise RuntimeError(
+                "Nach der Sicherheitsabfrage kamen keine frischen erforderlichen Daten "
+                "(/odom, /scan und ggf. /fm_path)."
+            )
+
         robot_started = True
         t_start = time.monotonic()
         next_tick = t_start
         last_status = t_start
+        last_history_save = t_start
         tick = 0
+        last_fm_seq = node.fm_path_seq
+        history = deque(maxlen=max(5, int(args.recovery_history * 20.0) + 10))
+        history.append((t_start, node.get_odom_pose()))
         print("\nMPC Path Following läuft. Strg+C = Stopp.")
 
         while rclpy.ok():
@@ -504,14 +772,30 @@ def main():
 
             # Jede Schleife prüft die Aktualität der Sensoren.
             pose, v_meas, omega_meas = node.get_state()
+            odom_pose = node.get_odom_pose()
             front_min = node.front_obstacle_distance()
             if front_min < args.obstacle_stop:
-                reason = (
-                    f"NOT-STOPP: Hindernis im Frontsektor bei {front_min:.2f} m"
-                )
+                recovered = node.recover_backtrack(history, odom_pose)
+                reason = (f"Hindernis bei {front_min:.2f} m; zur sicheren X(k-1)-Pose "
+                          f"zurückgefahren und gestoppt" if recovered else
+                          f"Hindernis bei {front_min:.2f} m; Rückzug nicht sicher möglich, gestoppt")
                 break
+            if now - last_history_save >= 0.05:
+                history.append((now, odom_pose.copy()))
+                last_history_save = now
 
             if tick % max(1, int(round(args.control_dt / 0.02))) == 0:
+                if args.fm:
+                    if (node.fm_path is None or node.fm_path_rx is None or
+                            time.monotonic() - node.fm_path_rx > args.fm_timeout):
+                        reason = "NOT-STOPP: kein frischer ausgewählter FM-Pfad"
+                        break
+                    if node.fm_path_seq != last_fm_seq:
+                        path_map = np.asarray(node.fm_path, dtype=float)
+                        controller.set_path(path_map, preserve_control=True)
+                        last_fm_seq = node.fm_path_seq
+                        if viz is not None:
+                            viz.publish_reference(path_map)
                 t0 = time.perf_counter()
                 command, prediction, reference, remaining, solver_ok = controller.solve(pose)
                 solve_ms = (time.perf_counter() - t0) * 1000.0
@@ -521,7 +805,7 @@ def main():
                     break
 
                 goal_distance = float(np.linalg.norm(pose[:2] - path_map[-1]))
-                if goal_distance <= args.goal_tolerance:
+                if not args.fm and goal_distance <= args.goal_tolerance:
                     reason = f"Ziel erreicht (Abstand {goal_distance:.2f} m)"
                     break
 
