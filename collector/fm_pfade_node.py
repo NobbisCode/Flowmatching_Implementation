@@ -6,12 +6,18 @@ Zu jedem neuen Scan:
      Fahrzeugframe base_link
   2. Nur wenn sich etwas geändert hat (Ziel, Bewegung, Tempo oder Lidar, siehe neu_noetig): K Pfade ziehen. Sonst bleiben
      die letzten Pfade stehen, fest am Boden (Frame odom). Mit --immer wird bei jedem Scan neu gezogen.
-     Modell (Standard: FMModell/08_mix_v2_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
-  3. Zu neuen Pfaden wählt die Auswahl (auswahl/<name>.py, Standard zufall) einen aus, siehe auswahl/README.md
+     Modell (Standard: FMModell/10_mix_v3b_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
+  3. Zu neuen Pfaden wählt die Auswahl (FM_Auswahl_V5/<name>.py, Standard pfadauswahl) einen aus, siehe FM_Auswahl_V5/README.md
   4. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Zeitstempel des Scans):
      der gewählte dick und deckend (Namespace fm_auswahl), die anderen dünn und blass (fm_paths)
+     Würde der gewählte Pfad später kollidieren: roter Punkt an der Stelle, darüber die Tempogrenze (fm_kollision)
      Dazu gelbe Punkte (Namespace fm_lidar_netz): der Lidar, wie ihn das Netz sieht, also ein Punkt pro Sektor.
      Die gelben Punkte kommen auch ohne Ziel, dann ohne Pfade.
+  5. Den gewählten Pfad bei jedem Scan als nav_msgs/Path auf /fm_path (Frame odom) für den Regler
+     (FM_Controller/pure_pursuit.py); ohne gewählten Pfad oder ohne Ziel einen leeren Pfad (Regler hält an)
+  6. Knopf „Karte neu“ in RViz (/fm_map_reset_request): 0,5 s später /slam_toolbox/reset
+  7. Ziel näher als ZIEL_ERREICHT (0,20 m): keine Pfade, leerer Pfad auf /fm_path, std_msgs/Empty auf /fm_goal_reached
+     (das Dashboard schaltet den Regler dann aus)
 
     ./fm_paths.sh [--k 1] [--seed 0] [--model FMModell/<ordner>] [--goal X Y]   # kurz, aus dem Repo-Ordner
 
@@ -31,16 +37,23 @@ from pathlib import Path
 import numpy as np
 import rclpy
 from builtin_interfaces.msg import Duration
-from geometry_msgs.msg import Point
+from geometry_msgs.msg import Point, PoseStamped
+from nav_msgs.msg import Path as PathMsg
 from visualization_msgs.msg import Marker, MarkerArray
+from std_msgs.msg import Empty
+
+try:                    # auf dem Roboter da; ohne slam_toolbox geht nur „Karte neu“ nicht
+    from slam_toolbox.srv import Reset as SlamReset
+except ImportError:
+    SlamReset = None
 
 from fm_collect import DEFAULT_MODEL, MIN_RANGE, VEHICLE_FRAME, Collector, lidar_features, scan_to_grid
 from fm_netz_test import load_model_module
 
 
 ODOM_FRAME = "odom"
-AUSWAHL_ORDNER = Path(__file__).resolve().parent.parent / "auswahl"
-STANDARD_AUSWAHL = "zufall"
+AUSWAHL_ORDNER = Path(__file__).resolve().parent.parent / "FM_Auswahl_V5"
+STANDARD_AUSWAHL = "pfadauswahl"
 LIDAR_Z = 0.12      # m, Höhe der gelben Punkte in RViz: über dem roten /scan (Lidar sitzt auf 0,08 m)
 LIDAR_X = 0.074     # m, Lidar vor der Fahrzeugmitte (TF base_link -> laser_frame, wie im Training)
 
@@ -57,6 +70,7 @@ def netz_punkte(lidar, bins):
 
 
 # Wann neue Pfade nötig sind, verglichen mit dem Zeitpunkt der letzten Berechnung
+ZIEL_ERREICHT = 0.20        # m: Ziel so nah an der Fahrzeugmitte = erreicht, leerer Pfad, Regler aus
 NEU_WEG = 0.03              # m gefahren
 NEU_DREHUNG = np.radians(2.0)
 NEU_ZIEL = 0.03             # m, Ziel im Fahrzeugframe verschoben (Klick, SLAM-Korrektur)
@@ -88,10 +102,10 @@ def lidar_aenderung(alt, neu, bins):
 
 
 def lade_auswahl(name):
-    """Funktion waehle(wege, paket) aus auswahl/<name>.py."""
+    """Funktion waehle(wege, paket) aus FM_Auswahl_V5/<name>.py."""
     datei = AUSWAHL_ORDNER / f"{name}.py"
     if not datei.is_file():
-        da = ", ".join(sorted(f.stem for f in AUSWAHL_ORDNER.glob("*.py")))
+        da = ", ".join(sorted(f.stem for f in AUSWAHL_ORDNER.glob("*.py") if not f.stem.startswith("test_")))
         raise SystemExit(f"Auswahl nicht gefunden: {datei} (vorhanden: {da})")
     spec = importlib.util.spec_from_file_location(f"auswahl_{name}", datei)
     mod = importlib.util.module_from_spec(spec)
@@ -105,9 +119,17 @@ class PfadeNode(Collector):
         self.mod, self.model, self.cfg, self.model_dir, self.k = mod, model, cfg, model_dir, k
         self.seed = seed                # >= 0: immer dasselbe Startrauschen; < 0: bei jedem Scan neues
         self.pub = self.create_publisher(MarkerArray, "/fm_paths", 10)
+        self.pub_path = self.create_publisher(PathMsg, "/fm_path", 10)    # gewählter Pfad für den Regler
+        # Knopf „Karte neu“ in RViz: nach 0,5 s (Dashboard hat dann STOP und Ziel gelöscht) slam_toolbox zurücksetzen
+        self.create_subscription(Empty, "/fm_map_reset_request", self.on_map_reset, 5)
+        self.pub_erreicht = self.create_publisher(Empty, "/fm_goal_reached", 5)   # Dashboard schaltet den Regler aus
+        self.erreicht = False
+        self.slam_reset = self.create_client(SlamReset, "/slam_toolbox/reset") if SlamReset else None
+        self.reset_timer = None
         self.immer = immer
         self.waehle = waehle            # Auswahl: waehle(wege, paket) -> Nummer oder None
         self.gewaehlt = None            # Nummer des gewählten Pfads
+        self.kollision = None           # (Punkt [2] im Frame odom, v_grenze) oder None
         self.n_done, self.t_net, self.t_last_log = 0, [], time.time()
         self.ref = None                 # Paket der letzten Berechnung, None = keine gültigen Pfade
         self.wege_odom = None           # letzte Pfade [K, 20, 2] und ihr Start [2] im Frame odom
@@ -119,11 +141,22 @@ class PfadeNode(Collector):
         pkg, reason = self.package_for_scan(self.cfg, self.model_dir)
         if pkg is None:
             self.ref = None
+            self.publish_path(None)     # leerer Pfad: Regler hält an
             # Sicherheit: DELETEALL nimmt alte Pfade sofort aus RViz, nicht erst nach 1 s
             self.pub.publish(MarkerArray(markers=[self.clear_marker()] + self.lidar_markers(self.scan_lidar())))
             self.get_logger().info(f"Kein Paket, keine Pfade: {reason}", throttle_duration_sec=5.0)
             return
         self.n_scans += 1
+        if np.hypot(*pkg["goal"]) < ZIEL_ERREICHT:
+            # Ziel erreicht: keine Pfade, leerer Pfad (Regler hält an), Meldung bei jedem Scan (Dashboard: Regler aus)
+            if not self.erreicht:
+                self.get_logger().info(f"Ziel erreicht (näher als {ZIEL_ERREICHT:.2f} m)")
+            self.erreicht, self.ref = True, None
+            self.pub_erreicht.publish(Empty())
+            self.publish_path(None)
+            self.pub.publish(MarkerArray(markers=[self.clear_marker()] + self.lidar_markers(pkg["lidar"])))
+            return
+        self.erreicht = False
         grund = self.neu_noetig(pkg)
         if grund:
             t0 = time.perf_counter()
@@ -134,18 +167,44 @@ class PfadeNode(Collector):
             c, s = np.cos(yaw), np.sin(yaw)
             self.wege_odom = wege @ np.array([[c, s], [-s, c]]) + [x, y], (x, y)
             self.gewaehlt = self.auswaehlen(wege, pkg)
+            # optional von der Auswahl: wo der gewählte Pfad kollidieren würde (Fahrzeugframe) und Tempogrenze
+            k_xy = getattr(self.waehle, "kollision_xy", None) if self.gewaehlt is not None else None
+            self.kollision = None if k_xy is None else (
+                np.asarray(k_xy) @ np.array([[c, s], [-s, c]]) + [x, y], getattr(self.waehle, "v_grenze", None))
             self.ref, self.n_lidar = pkg, 0
             self.gruende[grund] = self.gruende.get(grund, 0) + 1
             self.n_done += 1
         goal = pkg["goal"]
         self.publish(goal, pkg["lidar"])
+        self.publish_path(self.gewaehlt)
         if time.time() - self.t_last_log >= 5.0:
             netz = (f"Netz Ø {np.mean(self.t_net) * 1000:.1f} ms für {self.k} Pfade, Gründe: "
                     + ", ".join(f"{g} {n}" for g, n in self.gruende.items())) if self.t_net else "nichts geändert"
             self.get_logger().info(f"{self.n_scans} Scans, {len(self.t_net)}-mal neu berechnet ({netz}), "
                                    f"Ziel im Fahrzeugframe ({goal[0]:+.2f}, {goal[1]:+.2f}) m, "
-                                   f"gewählter Pfad: {self.gewaehlt}")
+                                   f"gewählter Pfad: {self.gewaehlt if self.gewaehlt is not None else 'keiner'}"
+                                   + (f" ({info})" if (info := getattr(self.waehle, "info", "")) else ""))
             self.t_net, self.t_last_log, self.n_scans, self.gruende = [], time.time(), 0, {}
+
+    def on_map_reset(self, _msg):
+        if self.slam_reset is None:
+            self.get_logger().error("Karte neu: slam_toolbox nicht gefunden, kein Reset")
+            return
+        if self.reset_timer is None:
+            self.reset_timer = self.create_timer(0.5, self.map_reset_jetzt)
+
+    def map_reset_jetzt(self):
+        self.reset_timer.cancel()
+        self.destroy_timer(self.reset_timer)
+        self.reset_timer = None
+        if not self.slam_reset.service_is_ready():
+            self.get_logger().error("Karte neu: /slam_toolbox/reset nicht erreichbar (läuft SLAM?)")
+            return
+        self.ref = None                 # alte Pfade gelten nicht mehr
+        fut = self.slam_reset.call_async(SlamReset.Request(pause_new_measurements=False))
+        fut.add_done_callback(lambda f: self.get_logger().info(
+            "Karte neu: slam_toolbox zurückgesetzt" if f.result() is not None and f.result().result == 0
+            else f"Karte neu: Reset fehlgeschlagen ({f.result()})"))
 
     def auswaehlen(self, wege, pkg):
         """Nummer des gewählten Pfads oder None. Ein Fehler in der Auswahl hält den Node nicht an."""
@@ -242,13 +301,53 @@ class PfadeNode(Collector):
         g.color.r, g.color.g, g.color.b, g.color.a = 0.2, 0.6, 1.0, 0.4
         g.lifetime = life
         arr.markers.append(g)
+        arr.markers += self.kollision_markers(life)
         arr.markers += self.lidar_markers(lidar)
         self.pub.publish(arr)
+
+    def publish_path(self, i):
+        """Gewählten Pfad i (Frame odom, ab der Roboterposition bei der Planung) auf /fm_path senden, bei jedem Scan.
+        i = None oder keine Pfade: leerer Pfad, der Regler hält dann an."""
+        msg = PathMsg()
+        msg.header.frame_id = ODOM_FRAME
+        msg.header.stamp = self.get_clock().now().to_msg()
+        if i is not None and self.wege_odom is not None:
+            wege, start = self.wege_odom
+            for x, y in [start] + [tuple(p) for p in wege[i]]:
+                ps = PoseStamped()
+                ps.header = msg.header
+                ps.pose.position.x, ps.pose.position.y = float(x), float(y)
+                ps.pose.orientation.w = 1.0
+                msg.poses.append(ps)
+        self.pub_path.publish(msg)
+
+    def kollision_markers(self, life):
+        """Roter Punkt, wo der gewählte Pfad kollidieren würde, darüber die Tempogrenze. Leer, wenn er frei ist."""
+        if self.kollision is None:
+            return []
+        (px, py), vg = self.kollision
+        out = []
+        for typ, z, groesse in ((Marker.SPHERE, 0.07, 0.15), (Marker.TEXT_VIEW_FACING, 0.35, 0.15)):
+            m = Marker()
+            m.header.frame_id = ODOM_FRAME
+            m.header.stamp = self.scan.header.stamp
+            m.ns, m.id, m.type, m.action = "fm_kollision", len(out), typ, Marker.ADD
+            m.pose.position.x, m.pose.position.y, m.pose.position.z = float(px), float(py), z
+            m.pose.orientation.w = 1.0
+            m.scale.x = m.scale.y = m.scale.z = groesse
+            m.color.r, m.color.g, m.color.b, m.color.a = 1.0, 0.15, 0.1, 1.0
+            m.lifetime = life
+            if typ == Marker.TEXT_VIEW_FACING:
+                if vg is None:
+                    continue
+                m.text = f"v <= {vg:.2f} m/s"
+            out.append(m)
+        return out
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--model", default=DEFAULT_MODEL, help="Modellordner (Standard: 08_mix_v2_512x4)")
+    p.add_argument("--model", default=DEFAULT_MODEL, help="Modellordner (Standard: 10_mix_v3b_512x4)")
     p.add_argument("--k", type=int, default=1, help="Pfade pro Scan (Standard 1: Qualität eines einzelnen Pfads prüfen)")
     p.add_argument("--goal", type=float, nargs=2, default=None, metavar=("X", "Y"),
                    help="festes Ziel in m im Fahrzeugframe. Ohne: Ziel von /fm_goal")
@@ -257,7 +356,7 @@ def main():
                         "sich nur mit Scan und Ziel. -1 = bei jedem Scan neues Rauschen (Pfad springt, zeigt die Streuung)")
     p.add_argument("--immer", action="store_true", help="bei jedem Scan neue Pfade, auch wenn sich nichts geändert hat")
     p.add_argument("--auswahl", default=STANDARD_AUSWAHL, metavar="NAME",
-                   help=f"welcher Pfad genommen wird: auswahl/<NAME>.py (Standard: {STANDARD_AUSWAHL})")
+                   help=f"welcher Pfad genommen wird: FM_Auswahl_V5/<NAME>.py (Standard: {STANDARD_AUSWAHL})")
     args = p.parse_args()
     waehle = lade_auswahl(args.auswahl)
 
@@ -266,7 +365,7 @@ def main():
     rclpy.init()
     node = PfadeNode(mod, model, cfg, args.model, args.k, args.goal, args.seed, args.immer, waehle)
     seed_txt = f"Seed {args.seed} (fest)" if args.seed >= 0 else "Seed neu je Scan"
-    node.get_logger().info(f"Modell {args.model}, K = {args.k}, {seed_txt}, Auswahl {args.auswahl}. Sendet Pfade auf /fm_paths, kein /cmd_vel.")
+    node.get_logger().info(f"Modell {args.model}, K = {args.k}, {seed_txt}, Auswahl {args.auswahl}. Sendet Pfade auf /fm_paths, den gewählten auf /fm_path, kein /cmd_vel.")
     try:
         while rclpy.ok():
             rclpy.spin_once(node, timeout_sec=0.05)

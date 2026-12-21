@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>fm_rviz_tools</name>
+  <version>0.1.0</version>
+  <description>RViz-Werkzeuge für FM: GO/STOP für den Regler und Karte neu (über telemetry/fm_dashboard.py)</description>
+  <maintainer email="noreply@example.com">Flowmatching_Implementation</maintainer>
+  <license>Proprietary</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>pluginlib</depend>
+  <depend>rviz_common</depend>
+  <depend>rclcpp</depend>
+  <depend>std_msgs</depend>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

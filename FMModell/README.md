@@ -21,12 +21,13 @@ Jeder Ordner enthält ein trainiertes Netz:
 | [06_engstelle3000_512x4](06_engstelle3000_512x4) | 512 × 4 | 1.151.464 | 3000 Szenen T | 2,7 % (Test T) |
 | [07_mix_v1_512x4](07_mix_v1_512x4) | 512 × 4 | 1.151.464 | 3000 T + 500 zufällige Kisten + 1000 Kisten im Weg (Experte v1) | 2,4 % (Test T) |
 | [08_mix_v2_512x4](08_mix_v2_512x4) | 512 × 4 | 1.151.464 | 3000 T + 500 zufällige Kisten + 1000 Kisten im Weg / Taschen (Experte v2) | 2,1 % (Test T) |
+| [10_mix_v3b_512x4](10_mix_v3b_512x4) | 512 × 4 | 1.151.464 | 2000 offener Raum + 3000 T + 500 Kisten + 1000 Kisten im Weg / Taschen (Experte v2, gemessene Fahrzeuggrenzen, Wenden aus dem Stand) | 3,0 % (Test T) |
 
 \* Anteil der gezogenen Wege, bei denen der Fahrzeugkreis (r = 0,3 m) ein Hindernis berührt. „Val“ = Validierungsszenen des
 300er-Datensatzes; „Test T“ = eigenes Testset `engstelle_test_seed12345` (100 fremde Szenen). Ergebnisse je Szenenklasse
 (Kisten im Weg, Taschen, Stopp) stehen in den README-Dateien von 06–08.
 
-**Empfehlung:** `08_mix_v2_512x4`. Es ist das einzige Modell, das in Sackgassen umdreht oder stehen bleibt.
+**Empfehlung:** `10_mix_v3b_512x4` (Standard seit 18.12.2026). Es plant auch zu Zielen seitlich/hinter dem Roboter, wendet aus dem Stand und weicht einer Kiste direkt zwischen Roboter und Ziel aus. Auf den alten Engstellen-Testsets ist `08_mix_v2_512x4` etwas besser (Labels noch vom alten, trägen Fahrzeugmodell); 08 bleibt zum Vergleich im Ordner. Details: [10_mix_v3b_512x4/README.md](10_mix_v3b_512x4/README.md).
 
 ## Was das Netz macht
 

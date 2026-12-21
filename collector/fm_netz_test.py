@@ -8,7 +8,7 @@ die Zeiten. Speichert nichts. Nach --n Paketen (oder Ctrl+C) folgt eine Auswertu
     ~/fm_ws/venv/bin/python collector/fm_netz_test.py --k 10 --n 50                 # Ziel von /fm_goal
     ~/fm_ws/venv/bin/python collector/fm_netz_test.py --goal 2.0 0.0 --k 10 --n 50  # festes Ziel
 
-Das Netz kommt aus --model (Standard: FMModell/08_mix_v2_512x4, trainiert). Der Ordner braucht
+Das Netz kommt aus --model (Standard: FMModell/10_mix_v3b_512x4, trainiert). Der Ordner braucht
 eine model.py mit load_model(ordner) und ziehen(model, cfg, lidar, cond, k, seed) -> [k, 20, 2].
 """
 
@@ -41,7 +41,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--goal", type=float, nargs=2, default=None, metavar=("X", "Y"),
                    help="festes Ziel in m im Fahrzeugframe (x vorne, y links). Ohne: Ziel von /fm_goal")
-    p.add_argument("--model", default=DEFAULT_MODEL, help="Modellordner (Standard: 08_mix_v2_512x4)")
+    p.add_argument("--model", default=DEFAULT_MODEL, help="Modellordner (Standard: 10_mix_v3b_512x4)")
     p.add_argument("--k", type=int, default=10, help="Wege pro Paket")
     p.add_argument("--n", type=int, default=50, help="so viele Pakete auswerten")
     p.add_argument("--threads", type=int, default=0, help="Torch-Threads (0 = Standard)")

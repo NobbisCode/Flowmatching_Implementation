@@ -4,14 +4,17 @@ Flow-Matching-basierte Pfadplanung für den AgileX Scout Mini (ROS 2 lyrical).
 
 Wie Roboter, Sensoren, ROS und PC zusammenspielen, steht in [SYSTEM.md](SYSTEM.md).
 
+**Kurze Bedienanleitung (starten, fahren, anhalten): [BEDIENUNG.md](BEDIENUNG.md)**
+
 ## Schnellstart: FM-Pfade live in RViz
 
-Der Roboter fährt dabei **nicht**, es werden nur Pfade angezeigt.
+Der Roboter fährt erst nach **GO** in RViz (Knopf oben in der Werkzeugleiste) und nur mit SWB oben an der
+Fernsteuerung, siehe [BEDIENUNG.md](BEDIENUNG.md).
 
 **Kurz, ein Befehl auf dem PC (WSL):**
 
 ```bash
-start_fm            # Roboter-Software, Netz (10 Pfade) und RViz starten. Was schon läuft, wird weiterbenutzt
+start_fm            # Roboter-Software, Netz (10 Pfade), Regler und RViz starten. Was schon läuft, wird weiterbenutzt
 start_fm status     # zeigen, was auf dem Roboter läuft
 start_fm stop       # beenden, was start_fm auf dem Roboter gestartet hat, und den Lidar-Motor ausschalten
 ```
@@ -33,7 +36,7 @@ RViz schließen beendet nur die Anzeige, der Roboter läuft weiter.
 | # | Wo | Befehl | Was passiert |
 |---|---|---|---|
 | 1 | Roboter (SSH) | `fmlaunch` | Roboter-Software: Motoren, Lidar, Odometrie, SLAM (mit `config/slam_fast.yaml`) |
-| 2 | Roboter (SSH) | `cd ~/fm_ws/src/Flowmatching_Implementation && ./fm_paths.sh` | Lidar + Ziel → Modell `08_mix_v2_512x4` → 1 Pfad (mit `--k 10` mehrere) auf `/fm_paths` |
+| 2 | Roboter (SSH) | `cd ~/fm_ws/src/Flowmatching_Implementation && ./fm_paths.sh` | Lidar + Ziel → Modell `10_mix_v3b_512x4` → 1 Pfad (mit `--k 10` mehrere) auf `/fm_paths` |
 | 3 | PC (WSL, im Repo-Ordner) | `telemetry/open_rviz.sh` | RViz + Ziel-Fenster. Mit **Publish Point** (`p`) ein Ziel auf die Karte klicken |
 
 - `fmlaunch` ist ein Alias in `~/.bashrc` auf dem Roboter: `scoutlaunch` mit `slam_params:=…/config/slam_fast.yaml`.
@@ -46,7 +49,7 @@ RViz schließen beendet nur die Anzeige, der Roboter läuft weiter.
 - Jeder Start beginnt mit einer neuen Karte. RViz danach schließen und neu öffnen.
 - `./fm_paths.sh` sourct ROS und startet `collector/fm_pfade_node.py` mit dem Python aus `~/fm_ws/venv` (dort ist
   torch installiert). Optionen: `--k 10` (mehrere Pfade, Standard 1), `--seed -1` (neues Rauschen je Scan, Standard fester Seed 0), `--goal 1.5 0.0` (festes Ziel ohne RViz),
-  `--model FMModell/<ordner>`, `--immer` (bei jedem Scan neu rechnen), `--auswahl <name>` (Regel aus `auswahl/`, Standard `zufall`).
+  `--model FMModell/<ordner>`, `--immer` (bei jedem Scan neu rechnen), `--auswahl <name>` (Regel aus `FM_Auswahl_V5/`, Standard `pfadauswahl`).
 - Neue Pfade werden nur berechnet, wenn sich Ziel, Roboterposition, Tempo oder Lidar geändert haben. Im Stand bleiben sie
   stehen. Schwellen stehen oben in `collector/fm_pfade_node.py`, die Gründe im Log.
 - Nur **eine** Instanz von `fmlaunch` starten, sonst laufen zwei SLAM-Knoten und die Karte flackert.
@@ -64,10 +67,11 @@ RViz schließen beendet nur die Anzeige, der Roboter läuft weiter.
 | `scripts/mpc_run.py` | Eigenständiger MPC-ROS-Node mit eigenem Regler (`/odom`, `/cmd_vel`) |
 | `collector/fm_collect.py` | Sammelt `/scan`, `/odom` und das Ziel (`/fm_goal` per TF in den Fahrzeugframe, oder fest mit `--goal`) und bereitet sie als Eingang fürs Flow-Matching-Netz auf (`.npz` in `logs/`, `--watch` = Dauer-Modus) |
 | `fm_paths.sh` | Startet `collector/fm_pfade_node.py` auf dem Roboter (ROS sourcen, venv-Python). Siehe Schnellstart |
-| `collector/fm_pfade_node.py` | Collector-Paket → Netz (Standard: Modell 08) → K Pfade (Standard 1, `--k`) als Linien auf `/fm_paths` (RViz-Anzeige „FM-Pfade“). Sendet kein `/cmd_vel` |
+| `collector/fm_pfade_node.py` | Collector-Paket → Netz (Standard: Modell 10) → K Pfade (Standard 1, `--k`) als Linien auf `/fm_paths` (RViz-Anzeige „FM-Pfade“). Sendet kein `/cmd_vel` |
 | `collector/fm_netz_test.py` | Gibt Collector-Pakete live ans Netz, zieht K Wege und misst die Rechenzeit (im venv `~/fm_ws/venv` starten) |
-| `auswahl/` | Wählt aus den K Pfaden einen aus, eine Datei pro Regel (zurzeit nur `zufall`). Eigene Regel einbauen: `auswahl/README.md` |
-| `FMModell/` | Trainiertes Modell `08_mix_v2_512x4` (Standard; `model.py` lädt es nur mit torch) und das untrainierte Platzhalter-Netz `dummy_untrained` |
+| [FM_Auswahl_V5/](FM_Auswahl_V5/README.md) | `pfadauswahl` prüft Kollisionen und Sicht und bewertet die Pfade anhand von Zielabstand, Länge, Fahrzeit, Richtungsänderungen und Freiraum. |
+| `FM_Controller/` | Regler, der den gewählten Pfad abfahren soll. Startpunkt: Kopie von `scripts/pure_pursuit.py`, fährt den gewählten Pfad von `/fm_path`, nur nach GO in RViz (`FM_Controller/README.md`) |
+| `FMModell/` | Trainiertes Modell `10_mix_v3b_512x4` (Standard; `model.py` lädt es nur mit torch), das Vorgängermodell `08_mix_v2_512x4` (mit `--model FMModell/08_mix_v2_512x4`) und das untrainierte Platzhalter-Netz `dummy_untrained` |
 | `telemetry/` | Live-Ansicht auf dem PC: RViz-Konfiguration, Ziel-Dashboard (`fm_dashboard.py`), Geschwindigkeitsplot (`speed_plot.py`) und Startskript |
 | `logs/` | CSV-Logs von Testfahrten (MPC-Trockentest, Pure-Pursuit-Lauf) |
 | `data/` | Aufgezeichnete rosbags (MCAP), beschrieben in `data/README.md` |
