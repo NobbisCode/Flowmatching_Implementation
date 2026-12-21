@@ -26,7 +26,6 @@ import rclpy
 from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Odometry, OccupancyGrid, Path
 from sensor_msgs.msg import LaserScan
-from visualization_msgs.msg import MarkerArray
 from rclpy.node import Node
 from rclpy.qos import (
     QoSProfile,
@@ -84,7 +83,7 @@ class ScoutMPCNode(Node):
             LaserScan, args.scan_topic, self._scan_cb, qos_profile_sensor_data
         )
         self.fm_sub = self.create_subscription(
-            MarkerArray, args.fm_topic, self._fm_cb, 10
+            Path, args.fm_topic, self._fm_cb, 10
         ) if args.fm else None
 
         self.tf_buffer = Buffer()
@@ -110,14 +109,12 @@ class ScoutMPCNode(Node):
         self.scan_rx = time.monotonic()
 
     def _fm_cb(self, msg):
-        selected = next((m for m in msg.markers
-                         if m.ns == "fm_auswahl" and m.action == 0), None)
-        if selected is None or len(selected.points) < 2:
+        if len(msg.poses) < 2:
             self.fm_path = None
             self.fm_path_rx = time.monotonic()
             self.fm_path_seq += 1
             return
-        if selected.header.frame_id != "odom":
+        if msg.header.frame_id != "odom":
             self.fm_path = None
             self.fm_path_rx = time.monotonic()
             self.fm_path_seq += 1
@@ -127,7 +124,9 @@ class ScoutMPCNode(Node):
             self.fm_path_rx = time.monotonic()
             self.fm_path_seq += 1
             return
-        self.fm_path = np.asarray([[p.x, p.y] for p in selected.points], dtype=float)
+        self.fm_path = np.asarray([
+            [pose.pose.position.x, pose.pose.position.y] for pose in msg.poses
+        ], dtype=float)
         self.fm_path_rx = time.monotonic()
         self.fm_path_seq += 1
 
@@ -135,12 +134,13 @@ class ScoutMPCNode(Node):
         rclpy.spin_once(self, timeout_sec=0.0)
 
     def wait_ready(self, timeout_sec=30.0):
-        print("\nWarte auf /odom, /scan und TF ...")
+        print("\nWarte auf /odom, /scan und FM-Pfad ..." if self.args.fm else
+              "\nWarte auf /odom, /map, /scan und TF ...")
         print(f"  Odom: {self.args.odom_topic}")
         if not self.args.fm:
             print(f"  Map:  {self.args.map_topic}")
         else:
-            print(f"  FM:   {self.args.fm_topic} (Namespace fm_auswahl, Frame odom)")
+            print(f"  FM:   {self.args.fm_topic} (nav_msgs/Path, Frame odom)")
         print(f"  Scan: {self.args.scan_topic}")
         start = time.monotonic()
         last_tf_error = None
@@ -180,6 +180,11 @@ class ScoutMPCNode(Node):
             except TransformException as exc:
                 last_tf_error = exc
 
+        if self.args.fm:
+            raise RuntimeError(
+                "ROS-Daten oder aktueller /fm_path nicht rechtzeitig verfügbar "
+                f"(Timeout {timeout_sec:.1f} s)."
+            )
         raise RuntimeError(
             "ROS-Daten/TF nicht rechtzeitig verfügbar. "
             f"Letzter TF-Fehler: {last_tf_error!r}"
@@ -574,7 +579,7 @@ def build_cli():
     p.add_argument("--odom-topic", default="/odom")
     p.add_argument("--map-topic", default="/map")
     p.add_argument("--scan-topic", default="/scan")
-    p.add_argument("--fm-topic", default="/fm_paths")
+    p.add_argument("--fm-topic", default="/fm_path")
     p.add_argument("--fm-timeout", type=float, default=1.0,
                    help="Anhalten, wenn der ausgewählte FM-Pfad älter ist [s]")
     p.add_argument("--map-frame", default="map")
@@ -739,11 +744,15 @@ def main():
                           fresh_now - node.odom_rx <= args.odom_timeout)
             scan_fresh = (node.scan_rx is not None and
                           fresh_now - node.scan_rx <= args.scan_timeout)
-            if odom_fresh and scan_fresh:
+            fm_fresh = (not args.fm or
+                        (node.fm_path is not None and node.fm_path_rx is not None and
+                         fresh_now - node.fm_path_rx <= args.fm_timeout))
+            if odom_fresh and scan_fresh and fm_fresh:
                 break
         else:
             raise RuntimeError(
-                "Nach der Sicherheitsabfrage kamen keine frischen /odom- und /scan-Daten."
+                "Nach der Sicherheitsabfrage kamen keine frischen erforderlichen Daten "
+                "(/odom, /scan und ggf. /fm_path)."
             )
 
         robot_started = True
