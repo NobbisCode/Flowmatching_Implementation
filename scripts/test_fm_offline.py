@@ -66,15 +66,10 @@ def main():
     angle = np.flatnonzero(hit) * 2*np.pi / len(r)
     ax.scatter(fm.LASER_X + r[hit]*np.cos(angle), r[hit]*np.sin(angle),
                s=6, color="#344054", label="LiDAR")
-    ax.add_patch(plt.Rectangle(-fm.BODY, *2*fm.BODY, color="gray", alpha=.18))
-    ax.plot(*fm.waehle.outline.T, "--", color="#455465", label="Sicherheitskontur")
+    ax.add_patch(plt.Circle((0, 0), fm.RADIUS, color="gray", alpha=.15))
     ax.scatter(*goal, marker="*", color="black", s=150, label="Ziel", zorder=6)
     for i, (path, row) in enumerate(zip(paths, fm.waehle.rows)):
         status = "Ausgewählt" if i == best else fm.STATUS_DE[row["status"]]
-        if "obstacle" in row:
-            ox, oy = row["obstacle"]
-            ax.scatter(ox, oy, marker="x", color="#cc2626", label="Kollisionsecho", zorder=7)
-            status += f" bei ({ox:.3f} | {oy:.3f}) m".replace(".", ",")
         cost = f" | Kosten: {row['score']:.4f}".replace(".", ",") if "score" in row else ""
         print(f"Pfad {i:2d} | {status}{cost}")
         chosen = i == best

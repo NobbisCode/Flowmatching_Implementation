@@ -3,10 +3,7 @@ from collections import Counter
 from typing import NamedTuple
 import numpy as np
 
-BODY = np.array([.306, .290])  # halbe Länge und Breite in m
-MARGIN = .05
-HALF = BODY + MARGIN
-TURN_STEP = np.deg2rad(3.)
+RADIUS = np.hypot(.306, .290) + .05
 LASER_X = .074
 V_MAX, W_MAX = .30, .95
 ACCEL, BRAKE, LATERAL = .8, 1., .6
@@ -105,69 +102,6 @@ def profile(p, s, initial, limits=CONTROLLER):
                 omega=omega, alpha=alpha)
 
 
-def swept_boxes(motion, tail):
-    """Gerade Abschnitte und Drehungen ab Fahrzeugausrichtung 0 abdecken."""
-    delta = np.diff(motion, axis=0)
-    heading = np.unwrap(np.r_[0., np.arctan2(delta[:, 1], delta[:, 0])])
-    # Entlang der Segmentachse ist die überstrichene Fläche ein Rechteck.
-    centers = motion[:-1] + delta / 2
-    half = np.tile(HALF, (len(delta), 1))
-    half[:, 0] += np.linalg.norm(delta, axis=1) / 2
-    # Den gesamten Endpunkt-Cluster bei gleicher Endausrichtung einschließen.
-    # Auch das ursprüngliche letzte Segment liegt in dieser konvexen Hülle.
-    half[-1] += np.linalg.norm(tail - motion[-1], axis=1).max()
-
-    turns = np.diff(heading)
-    count = np.ceil(np.abs(turns) / TURN_STEP).astype(int)
-    idx = np.repeat(np.arange(len(turns)), count)
-    step = turns[idx] / count[idx]
-    offset = np.arange(len(idx)) - (count.cumsum()-count)[idx]
-    mid = heading[idx] + (offset + .5)*step
-    # Maximale Eckverschiebung von der Mitte zum Rand des Winkelintervalls.
-    pad = 2*np.linalg.norm(HALF)*np.sin(np.abs(step)/4)
-    return (np.vstack((centers, motion[idx])), np.r_[heading[1:], mid],
-            np.vstack((half, HALF + pad[:, None])))
-
-
-def clearance(boxes, cloud):
-    """Kleinster vorzeichenbehafteter Abstand und zugehöriges LiDAR-Echo."""
-    centers, yaw, half = boxes
-    # Nur Punkte ausschließen, deren Abstand zur gesamten Hülle größer
-    # als eine bekannte obere Schranke für das Minimum ist.
-    radii = np.linalg.norm(half, axis=1)
-    lo = (centers-radii[:, None]).min(axis=0)
-    hi = (centers+radii[:, None]).max(axis=0)
-    upper = np.linalg.norm(cloud-centers[0], axis=1).min()
-    near = cloud[np.all((cloud >= lo-upper) & (cloud <= hi+upper), axis=1)]
-    x = near[:, 0] - centers[:, 0, None]
-    y = near[:, 1] - centers[:, 1, None]
-    c, s = np.cos(yaw)[:, None], np.sin(yaw)[:, None]
-    dx = np.abs(c*x + s*y) - half[:, 0, None]
-    dy = np.abs(c*y - s*x) - half[:, 1, None]
-    depth = np.maximum(dx, dy)
-    if depth.min() <= 0:
-        return float(depth.min()), near[depth.argmin() % len(near)]
-    distance2 = np.maximum(dx, 0)**2 + np.maximum(dy, 0)**2
-    return float(np.sqrt(distance2.min())), near[distance2.argmin() % len(near)]
-
-
-def visible(boxes, reach):
-    """Rand aller überstrichenen Rechtecke im Laserraster prüfen."""
-    centers, yaw, half = boxes
-    n = int(np.ceil(2*half.max()/.05))
-    u = np.linspace(-1, 1, n, endpoint=False)
-    ones = np.ones_like(u)
-    x = half[:, 0, None]*np.r_[u, ones, -u, -ones]
-    y = half[:, 1, None]*np.r_[-ones, u, ones, -u]
-    c, s = np.cos(yaw)[:, None], np.sin(yaw)[:, None]
-    px = centers[:, 0, None] + c*x - s*y
-    py = centers[:, 1, None] + s*x + c*y
-    outside = (np.abs(px) > HALF[0]+1e-9) | (np.abs(py) > HALF[1]+1e-9)
-    x, y = px[outside]-LASER_X, py[outside]
-    idx = np.floor(np.arctan2(y, x)*len(reach)/(2*np.pi)).astype(int)
-    return np.all(x*x+y*y <= reach[idx % len(reach)]**2)
-
-
 def evaluate(path, goal, cloud, reach, initial, limits=CONTROLLER):
     points = np.asarray(path, float)
     if points.ndim != 2 or points.shape[1] != 2 or not np.isfinite(points).all():
@@ -192,18 +126,30 @@ def evaluate(path, goal, cloud, reach, initial, limits=CONTROLLER):
     if np.any(np.sum(delta[1:]*delta[:-1], axis=1) < 0):
         return dict(status="REVERSAL")
 
-    boxes = swept_boxes(motion, p[stop:])
-    gap, obstacle = clearance(boxes, cloud)
-    if gap <= 1e-10:
-        return dict(status="COLLISION", clearance=gap, obstacle=obstacle.copy())
+    # Exact distance to each segment including the connection from the origin.
+    x = cloud[:, 0, None] - p[:-1, 0]
+    y = cloud[:, 1, None] - p[:-1, 1]
+    f = np.clip((x*d[:, 0] + y*d[:, 1]) / lengths**2, 0, 1)
+    gap = np.sqrt(np.min((x-f*d[:, 0])**2 + (y-f*d[:, 1])**2)) - RADIUS
+    if gap <= 0:
+        return dict(status="COLLISION", clearance=gap)
     plan = profile(motion, arc, initial, limits)
     if plan is None:
         return dict(status="SPEED")
-    if not visible(boxes, reach):
+    # Require supporting returns across the newly swept front of the disk.
+    offsets = RADIUS * np.column_stack((np.cos(ANGLES), np.sin(ANGLES)))
+    edge = plan["xy"][:, None, :] + offsets
+    outside = np.linalg.norm(edge, axis=2) > RADIUS + 1e-6
+    edge = edge[outside] - [LASER_X, 0]
+    idx = np.floor(np.arctan2(edge[:, 1], edge[:, 0])*len(reach)/(2*np.pi)).astype(int)
+    if np.any(np.linalg.norm(edge, axis=1) > reach[idx % len(reach)]):
         return dict(status="UNKNOWN")
     turn = np.abs(np.diff(np.unwrap(np.arctan2(delta[:, 1], delta[:, 0])))).sum()
     score = 3*end + .30*s[-1] + .10*plan["t"][-1] + .15*turn + .04/(gap+.05)
     return dict(status="OK", score=float(score), clearance=gap, profile=plan)
+
+
+ANGLES = np.arange(32)*2*np.pi/32
 
 
 STATUS_DE = {
@@ -231,7 +177,7 @@ def waehle(wege, paket, *, limits=CONTROLLER):
     valid = np.isfinite(r) & (r > 0) & (r <= 12)
     angle = np.flatnonzero(valid)*2*np.pi/len(r)
     cloud = np.column_stack((LASER_X+r[valid]*np.cos(angle), r[valid]*np.sin(angle)))
-    keep = np.any(np.abs(cloud) >= BODY, axis=1)
+    keep = (np.abs(cloud[:, 0]) >= .306) | (np.abs(cloud[:, 1]) >= .290)
     cloud = cloud[keep]
     if len(cloud) < 10:
         return None
@@ -246,8 +192,4 @@ def waehle(wege, paket, *, limits=CONTROLLER):
                key=lambda i: rows[i]["score"], default=None)
     if best is not None:
         waehle.profile = rows[best]["profile"]
-        waehle.info += f", Restabstand: {100*rows[best]['clearance']:.1f} cm".replace(".", ",")
     return best
-
-
-waehle.outline = HALF * np.array([[1, 1], [-1, 1], [-1, -1], [1, -1], [1, 1]])
