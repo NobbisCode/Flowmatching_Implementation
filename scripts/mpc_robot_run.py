@@ -27,6 +27,7 @@ from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Odometry, OccupancyGrid, Path
 from sensor_msgs.msg import LaserScan
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from rclpy.qos import (
     QoSProfile,
     ReliabilityPolicy,
@@ -664,7 +665,8 @@ def main():
     reason = "Unbekannter Abbruch"
 
     try:
-        rclpy.init()
+        # Keep the ROS context alive on Ctrl+C until finally sends zero velocity.
+        rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
         node = ScoutMPCNode(args)
         start_pose = node.wait_ready(args.ready_timeout)
 
