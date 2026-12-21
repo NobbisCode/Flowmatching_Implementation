@@ -729,6 +729,23 @@ def main():
             "v_left_diagnostic_mps", "v_right_diagnostic_mps",
         ])
 
+        # input() blocks ROS callbacks. Refresh odometry and LiDAR before
+        # seeding the recovery history or entering the control loop.
+        fresh_deadline = time.monotonic() + max(1.0, 3.0 * args.odom_timeout)
+        while rclpy.ok() and time.monotonic() < fresh_deadline:
+            rclpy.spin_once(node, timeout_sec=0.05)
+            fresh_now = time.monotonic()
+            odom_fresh = (node.odom_rx is not None and
+                          fresh_now - node.odom_rx <= args.odom_timeout)
+            scan_fresh = (node.scan_rx is not None and
+                          fresh_now - node.scan_rx <= args.scan_timeout)
+            if odom_fresh and scan_fresh:
+                break
+        else:
+            raise RuntimeError(
+                "Nach der Sicherheitsabfrage kamen keine frischen /odom- und /scan-Daten."
+            )
+
         robot_started = True
         t_start = time.monotonic()
         next_tick = t_start
