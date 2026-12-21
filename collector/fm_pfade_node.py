@@ -167,6 +167,8 @@ class PfadeNode(Collector):
             c, s = np.cos(yaw), np.sin(yaw)
             self.wege_odom = wege @ np.array([[c, s], [-s, c]]) + [x, y], (x, y)
             self.gewaehlt = self.auswaehlen(wege, pkg)
+            self.pruefungen = getattr(self.waehle, "rows", [])
+            self.plan_rotation = np.array([[c, s], [-s, c]])
             # optional von der Auswahl: wo der gewählte Pfad kollidieren würde (Fahrzeugframe) und Tempogrenze
             k_xy = getattr(self.waehle, "kollision_xy", None) if self.gewaehlt is not None else None
             self.kollision = None if k_xy is None else (
@@ -286,10 +288,32 @@ class PfadeNode(Collector):
             m.pose.orientation.w = 1.0
             m.scale.x = 0.06 if dick else 0.02
             m.color.r, m.color.g, m.color.b, m.color.a = 0.2, 0.6, 1.0, (1.0 if dick else 0.3)
+            if i < len(self.pruefungen) and self.pruefungen[i]["status"] != "OK":
+                m.color.r, m.color.g, m.color.b, m.color.a = 1.0, 0.25, 0.1, 0.45
             m.lifetime = life
             m.points = [Point(x=float(start[0]), y=float(start[1]), z=z)]
             m.points += [Point(x=float(x), y=float(y), z=z) for x, y in w]
             arr.markers.append(m)
+        # Diagnose im Odometrie-Frame des letzten Planungsschritts.
+        echoes = [row["obstacle"] for row in self.pruefungen if "obstacle" in row]
+        outline = getattr(self.waehle, "outline", [])
+        for ns, points, kind, size, rgb in (
+            ("Sicherheitskontur", outline, Marker.LINE_STRIP, .015, (0.2, 1., .6)),
+            ("Kollisionsechos", echoes, Marker.SPHERE_LIST, .07, (1., .1, .1)),
+        ):
+            if not len(points):
+                continue
+            marker = Marker()
+            marker.header.frame_id = ODOM_FRAME
+            marker.header.stamp = self.scan.header.stamp
+            marker.ns, marker.type, marker.action = ns, kind, Marker.ADD
+            marker.pose.orientation.w = 1.0
+            marker.scale.x = marker.scale.y = marker.scale.z = size
+            marker.color.r, marker.color.g, marker.color.b = rgb
+            marker.color.a, marker.lifetime = 1., life
+            xy = np.asarray(points) @ self.plan_rotation + start
+            marker.points = [Point(x=float(x), y=float(y), z=.13) for x, y in xy]
+            arr.markers.append(marker)
         g = Marker()                    # Ziel, wie das Netz es sieht (Fahrzeugframe)
         g.header.frame_id = VEHICLE_FRAME
         g.header.stamp = self.scan.header.stamp

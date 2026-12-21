@@ -14,8 +14,43 @@ class Selection(unittest.TestCase):
     def test_recording(self):
         with np.load(Path(__file__).parent / "example.npz") as data:
             i = fm.waehle(data["paths"], dict(goal=data["goal"], ranges_grid=data["ranges"]))
-            self.assertEqual(i, 8)
-            self.assertEqual(sum(r["status"] == "OK" for r in fm.waehle.rows), 2)
+            self.assertEqual(i, 9)
+            self.assertEqual(sum(r["status"] == "OK" for r in fm.waehle.rows), 10)
+            self.assertTrue(all(row["clearance"] > 0 for row in fm.waehle.rows))
+
+    def test_corridor(self):
+        # 80 cm zwischen den Wänden: 6 cm Restabstand je Seite.
+        a = np.arange(len(self.scan))*2*np.pi/len(self.scan)
+        self.scan[:] = np.minimum(5., .40/np.maximum(np.abs(np.sin(a)), 1e-8))
+        self.assertEqual(fm.waehle([self.line], self.pkg), 0)
+        self.assertAlmostEqual(fm.waehle.rows[0]["clearance"], .06)
+        self.scan *= .33/.40
+        self.assertIsNone(fm.waehle([self.line], self.pkg))
+        self.assertIn("Kollision", fm.waehle.info)
+
+    def test_swept_corner(self):
+        # Beide Endlagen sind frei. Die Ecke trifft das Echo nur beim Drehen.
+        path = np.array([[0., 0.], [.4, 0.], [.4, .4]])
+        boxes = fm.swept_boxes(path, path[-1:])
+        cloud = np.array([[.4, -.46]])
+        self.assertGreater(fm.clearance(tuple(a[:2] for a in boxes), cloud)[0], 0)
+        self.assertLess(fm.clearance(boxes, cloud)[0], 0)
+        initial = np.array([[0., 0.], [0., .4]])
+        boxes = fm.swept_boxes(initial, initial[-1:])
+        self.assertLess(fm.clearance(boxes, np.array([[-.46, 0.]]))[0], 0)
+
+    def test_margin_and_footprint(self):
+        path = np.array([[0., 0.], [.5, 0.], [1., 0.]])
+        boxes = fm.swept_boxes(path, path[-1:])
+        for x, y, expected in [(1.356, 0., 0.), (.25, -.34, 0.),
+                               (-.36, 0., .004), (.25, .405, .065)]:
+            gap, _ = fm.clearance(boxes, np.array([[x, y]]))
+            self.assertAlmostEqual(gap, expected)
+
+    def test_terminal_cluster(self):
+        path = np.array([[0., 0.], [.4, 0.], [.8, 0.]])
+        boxes = fm.swept_boxes(path, np.array([[.8, .03], [.8, 0.]]))
+        self.assertLess(fm.clearance(boxes, np.array([[.8, .36]]))[0], 0)
 
     def test_ranking(self):
         self.assertEqual(fm.waehle([self.line[:9], self.line], self.pkg), 1)

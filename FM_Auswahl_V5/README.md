@@ -39,9 +39,19 @@ waehle(wege, paket) erhält K × N × 2 Punkte in Metern (x vorwärts, y links),
 
 - INVALID_INPUT, INVALID_SCAN, INVALID und EMPTY kennzeichnen unbrauchbare oder fehlende Daten.
 - GAP bedeutet Länge außerhalb 0,05–15 m oder Sprung über 0,50 m. NO_PROGRESS verlangt einen Start nach vorne und geringeren Zielabstand am Ende. REVERSAL bedeutet Richtungswechsel über 90°. Für die Dynamik werden letzte Punkte innerhalb von 4 cm um den Endpunkt zusammengefasst.
-- COLLISION prüft alle Originalsegmente ab Ursprung gegen die Echos. Kreisradius = halbe Diagonale des 612 × 580 mm großen Fahrzeugs + 5 cm. Laserversatz +74 mm. Echos strikt innerhalb des Fahrzeugs werden ignoriert.
-- UNKNOWN bedeutet zu geringe Sichtabdeckung. Alle höchstens 5 cm werden 32 Randpunkte außerhalb der Startscheibe mit dem weitesten Echo im jeweiligen 5°-Sektor verglichen. Leere Sektoren bleiben unbekannt. Die Näherung kann Verdeckungen übersehen oder freie Flächen ohne Echo sperren.
+- COLLISION meldet ein LiDAR-Echo auf oder innerhalb der überstrichenen Sicherheitskontur. Der Laser sitzt 74 mm vor der Fahrzeugmitte. Echos strikt innerhalb des 612 × 580 mm großen Fahrzeugs werden ignoriert.
+- UNKNOWN bedeutet zu geringe Sichtabdeckung. Auf den Rändern der überstrichenen Rechtecke liegen Prüfpunkte im Abstand von höchstens 5 cm. Außerhalb der Startkontur vergleicht der Algorithmus sie mit dem weitesten Echo im jeweiligen 5°-Sektor. Leere Sektoren bleiben unbekannt. Die Näherung kann Verdeckungen übersehen oder freie Flächen ohne Echo sperren.
 - SPEED bedeutet, dass die Anfangsgeschwindigkeit die Hüllkurve überschreitet. Schon kleine Überschreitungen zählen. Zuerst v und Reglerparameter prüfen. Es gibt keinen Rückgriff auf abgelehnte Pfade.
+
+## Fahrzeugkontur und Anzeige in RViz
+
+Das Fahrzeugrechteck erhält an jeder Seite 5 cm Zuschlag. Damit beträgt die Sicherheitskontur 71,2 × 68,0 cm. Bei gerader Fahrt wächst das Rechteck in Fahrtrichtung um die Segmentlänge. Die gesamte Strecke zwischen den Stützstellen wird geprüft. Der letzte Abschnitt erhält zusätzlich den maximalen Abstand der zusammengefassten Endpunkte zum Zielpunkt des Pfades.
+
+Die Anfangsrichtung entspricht der x-Achse des Roboters. An jedem Knick modelliert die Prüfung eine Drehung um den Fahrzeugmittelpunkt zur nächsten Segmentrichtung. Für Winkelintervalle bis 3° wird das Rechteck in der Mittelstellung um die maximale Eckverschiebung erweitert. So sind auch Zwischenstellungen abgedeckt. Das Modell bildet keine tatsächliche Pure-Pursuit-Fahrt mit Schlupf und Regelfehlern ab.
+
+In RViz zeigt die grüne Kontur die Startpose der letzten Planung. Der gewählte Pfad ist kräftig blau, weitere zulässige Pfade sind blassblau, ausgeschlossene Pfade rot. Rote Kugeln markieren pro Kollisionspfad ein Echo mit der tiefsten Überdeckung. Der Restabstand im Protokoll gilt für den gewählten Pfad nach Abzug der Sicherheitsmarge.
+
+Vor der Fahrt bei deaktiviertem Regler prüfen, ob Kontur, Echos und Fahrzeugposition zusammenpassen. Bei mehrfach vorhandenen Steuerungs- oder Lokalisierungsknoten zuerst die Quellen klären.
 
 ## Modell und Bewertung
 
@@ -58,7 +68,7 @@ J = 3 e + 0.30 L + 0.10 T + 0.15 A + 0.04 / (g + 0.05)
 
 Zur Dreipunktkrümmung kommt anfangs 2y/(x²+y²) bei etwa 0,40 m Vorschau. Auf Geraden entfallen die durch q geteilten Grenzen. Die Obergrenze von 0,30 m/s entspricht Pure Pursuit und dominiert meist die Radgrenze. Rückwärtspass vom Stillstand am Ende mit 1 m/s² Bremsverzögerung, dann Vorwärtspass mit 0,8 m/s² Beschleunigung. Diese Werte und 0,60 m/s² Querbeschleunigung sind zu prüfende Annahmen. Gemessen wurden längs etwa 2,6 m/s² beim Anfahren und 3,4 m/s² beim Bremsen.
 
-Kleinstes J gewinnt. e ist der restliche Zielabstand, L die Länge, T die Dauer, A die Summe absoluter Richtungsänderungen in Radiant und g die kleinste Restfreiheit in Metern. Die Gewichte sind empirisch. Bei example.npz ergeben 8 Kollisionen und 2 zulässige Pfade Index 8. Auch V5 wählt hier 8. Eine vollständige Ablehnung wie am Roboter ist noch zu reproduzieren.
+Kleinstes J gewinnt. e ist der restliche Zielabstand, L die Länge, T die Dauer, A die Summe absoluter Richtungsänderungen in Radiant und g die kleinste Restfreiheit in Metern. Die Gewichte sind empirisch. Bei den zehn gespeicherten Pfaden aus example.npz sind alle zehn zulässig. Index 9 gewinnt. Der frühere Kreis ließ zwei Pfade zu und wählte Index 8. Das Offline-Skript erzeugt neue Pfade aus demselben Scan.
 
 Vor der Fahrt TF, Abdeckung, Neuberechnungsrate und Halt bei leerem Pfad prüfen. Der Knoten kann zwischen Berechnungen alte Pfade erneut senden. Latenz, bewegliche Hindernisse, Gierbeschleunigung und reale Regelfehler fehlen im Standardprofil. Zuerst Aufzeichnungen testen, danach auf freier Fläche mit verfügbarem Not-Aus prüfen.
 
