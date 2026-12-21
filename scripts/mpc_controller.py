@@ -159,7 +159,7 @@ class MPCController:
             y + v * np.sin(yaw_mid) * dt,
             wrap_angle(yaw + omega * dt),
         ], dtype=float)
-    def set_path(self, points):
+    def set_path(self, points, preserve_control: bool = False):
         pts = resample_path(points, self.cfg.path_spacing)
         if len(pts) < 3:
             raise ValueError("Der resampelte Pfad hat zu wenige Punkte.")
@@ -167,8 +167,9 @@ class MPCController:
         self.path = pts
         self.s = np.r_[0.0, np.cumsum(ds)]
         self.progress_index = 0
-        self.last_solution = None
-        self.last_control[:] = 0.0
+        if not preserve_control:
+            self.last_solution = None
+            self.last_control[:] = 0.0
 
         seg_yaw = np.unwrap(np.arctan2(np.diff(pts[:, 1]),
                                        np.diff(pts[:, 0])))
