@@ -1,53 +1,75 @@
-# Auswahl: welcher der K vorgeschlagenen Pfade wird genommen?
+# Pfadauswahl für den Scout Mini
 
-Eine Datei pro Regel:
+[pfadauswahl.py](pfadauswahl.py) bewertet die vom Flow-Matching-Modell erzeugten Pfade und wählt den zulässigen Pfad mit den niedrigsten Kosten. Alle Befehle im Projektverzeichnis ausführen.
 
-| Regel | Was sie tut |
-|---|---|
-| `zufall` | Platzhalter, wählt zufällig |
-| `kollisionsfrei` (Standard) | Nur Kollisionsprüfung: der Roboter als Rechteck 548 × 480 mm (Datenblatt, mit Rädern) plus 5 cm Rand fährt den Pfad in Fahrtrichtung ab, Drehen auf der Stelle an Knicks mitgeprüft. Geprüft wird nur die Prüfstrecke max(0,5 m, v · 0,3 s + Bremsweg bei 3,4 m/s²), weil der Node beim Fahren etwa alle 130 ms neu plant. Unter den dort freien Pfaden der, dessen Endpunkt dem Ziel am nächsten kommt. Wo der gewählte Pfad später kollidiert, steht in `waehle.frei_bis`, daraus `waehle.v_grenze` (Tempo, bei dem er noch 10 cm davor anhält; RViz: roter Punkt mit Text). Log: `frei 7/10 auf 0.50 m (3 ganz), Rest zum Ziel …, Kollision nach 0.68 m, v_grenze 1.20 m/s` |
-| `v5` | Wirft Pfade mit Kollision oder durch nicht einsehbare Bereiche raus und bewertet den Rest (Zielfortschritt, Abstand, Glattheit, Anfangsrichtung). Kern in `fm_auswahl/pruefung.py`, `v5.py` ist nur der Anschluss |
+## Offline testen
 
-Statusworte von `v5` im Log: `OK`, `COLLISION` (näher als 0,472 m an einem Lidar-Punkt, ab Fahrzeugmitte), `UNKNOWN` (nicht
-einsehbar), `GAP` (Sprung im Pfad), `STOP` (Pfad oder Ziel näher als 0,15 m, sperrt alle Pfade).
+Die [Modultests](test_pfadauswahl.py) benötigen Python und NumPy.
 
-## An V5 weiterarbeiten
+```bash
+python -m unittest FM_Auswahl_V5.test_pfadauswahl
+```
 
-Änderungen an der Logik in `fm_auswahl/pruefung.py` machen. Der Node lädt diese Datei direkt, nichts muss kopiert werden.
-Solange `Config()`, `scan_cloud(...)` und `select(...)` gleich aufgerufen werden, muss `v5.py` nicht angepasst werden.
+Für die [Simulation](../scripts/test_fm_offline.py) zusätzlich PyTorch und Matplotlib installieren. Modell 10 erzeugt für den LiDAR-Scan 380 aus [example.npz](example.npz) neue Pfade aus dem Stand. Ein anderer Startwert (`--seed`) liefert eine neue Stichprobe. Mit `--save` wird die Grafik als Datei gespeichert.
 
-`fm_auswahl/integration.py`, `start.sh` und `tests/check.py` passen nur zum Node vor dem 17.12.2026 und laufen mit dem heutigen
-nicht. Gestartet wird mit `start_fm`. Standard ist seit 18.12.2026 `kollisionsfrei`, V5 mit `--auswahl v5`.
+```bash
+python scripts/test_fm_offline.py --k 16 --seed 0
+python scripts/test_fm_offline.py --experimental --k 16 --seed 0
+python scripts/test_fm_offline.py --experimental --diagnose --k 16 --seed 0
+python scripts/test_fm_offline.py --k 32 --seed 42 --goal 1.5 0 --save pfadauswahl.png
+```
 
-## Eigene Regel einbauen
+Die Grafik zeigt die Pfadauswahl, die geschätzte Längsgeschwindigkeit v(t) und die Winkelgeschwindigkeit ω(t) des gewählten Pfades. Die roten Linien markieren ±0,95 rad/s. Positive Werte entsprechen einer Linksdrehung. Die Kurven sind Modellwerte, keine gemessenen Motorbefehle.
 
-1. Datei anlegen, z. B. `FM_Auswahl_V5/meine_regel.py`, mit dieser Funktion:
+Mit `--diagnose` erscheint zusätzlich die mittlere Gierbeschleunigung je Abschnitt. Nur das experimentelle Profil begrenzt sie auf ±2,4 rad/s². Die Berechnung dieser Grenze ist unabhängig von der Anzeige. Die blaue Standardkurve kann sie überschreiten.
 
-   ```python
-   def waehle(wege, paket):
-       return 0        # Nummer des gewählten Pfads, 0 bis K-1. None = kein Pfad ist geeignet
-   ```
+## ROS 2 unter Linux
 
-2. Auf dem Roboter starten mit `./fm_paths.sh --k 10 --auswahl meine_regel`, oder vom PC mit
-   `start_fm --k 10 --auswahl meine_regel` (vorher `start_fm stop`, sonst läuft das alte Netz weiter).
-3. Soll sie immer gelten: `STANDARD_AUSWAHL` in `collector/fm_pfade_node.py` ändern.
+Den Planer starten, das Ziel in RViz setzen und die Motorfreigabe zur Prüfung ausgeschaltet lassen.
 
-## Was die Funktion bekommt
+```bash
+bash fm_paths.sh --k 16
+```
 
-Sie wird jedes Mal aufgerufen, wenn das Netz neue Pfade vorschlägt (beim Fahren bis zu rund 9-mal pro Sekunde), im Stand also
-nicht. Dazwischen bleibt die letzte Auswahl stehen.
+Der vorhandene Loader erwartet dieses Verzeichnis. Das Modul arbeitet unabhängig von V5. Standard ist pfadauswahl. Der Knoten transformiert den Pfad nach odom und veröffentlicht ihn auf /fm_path für Pure Pursuit. Ohne geeigneten Kandidaten sendet er einen leeren Pfad. **Das Geschwindigkeitsprofil dient der Bewertung.** Die Path-Nachricht enthält keine Geschwindigkeiten. Pure Pursuit berechnet seine Stellgrößen selbst.
 
-| Eingang | Inhalt |
-|---|---|
-| `wege` | `[K, 20, 2]`, x (vorne) und y (links) in m im Fahrzeugframe `base_link`. Der Roboter steht bei (0, 0), dieser Startpunkt ist nicht enthalten |
-| `paket["goal"]` | Ziel `[2]` in m im Fahrzeugframe |
-| `paket["ranges_grid"]` | Lidar-Scan in m, Aufbau siehe `scan_to_grid` in `collector/fm_collect.py` |
-| `paket["lidar"]` | Lidar, wie ihn das Netz sieht. `netz_punkte(...)` in `collector/fm_pfade_node.py` macht daraus Punkte in m |
-| `paket["v"]`, `paket["w"]` | Tempo in m/s und Drehung in rad/s |
-| `paket["odom_pose"]` | Roboterlage `[x, y, yaw]` im Frame `odom`, z. B. um mit dem zuletzt gewählten Pfad zu vergleichen |
+## Schnittstelle und Diagnose
 
-`wege` und `paket` nicht verändern. Optional: ein Text in `waehle.info` erscheint im Log hinter der Nummer des Pfads. Ebenfalls optional: `waehle.kollision_xy` (Punkt `[2]` im Fahrzeugframe, wo der gewählte Pfad kollidieren würde, sonst `None`) und `waehle.v_grenze` (m/s); der Node zeigt sie in RViz als roten Punkt mit Tempogrenze (Namespace `fm_kollision`). Zwischenwerte (z. B. die letzte Auswahl) kann sich die Datei in einer globalen
-Variable merken. Wirft die Funktion einen Fehler oder gibt sie eine ungültige Nummer zurück, steht das im Log, und es
-wird kein Pfad ausgewählt.
+waehle(wege, paket) erhält K × N × 2 Punkte in Metern (x vorwärts, y links), goal im selben Bezugssystem, ranges_grid über 360° (1450 Strahlen ab +x gegen den Uhrzeigersinn, inf ohne Echo) und v in m/s (offline standardmäßig 0). Rückgabe ist der nullbasierte Index oder None. waehle.info, waehle.rows[i] und waehle.profile (s, xy, kappa, v, t, omega, alpha in SI) werden bei jedem Aufruf ersetzt.
 
-In RViz ist der gewählte Pfad dick und deckend, die anderen sind dünn und blass. Der Roboter fährt den Pfad nicht.
+- INVALID_INPUT, INVALID_SCAN, INVALID und EMPTY kennzeichnen unbrauchbare oder fehlende Daten.
+- GAP bedeutet Länge außerhalb 0,05–15 m oder Sprung über 0,50 m. NO_PROGRESS verlangt einen Start nach vorne und geringeren Zielabstand am Ende. REVERSAL bedeutet Richtungswechsel über 90°. Für die Dynamik werden letzte Punkte innerhalb von 4 cm um den Endpunkt zusammengefasst.
+- COLLISION prüft alle Originalsegmente ab Ursprung gegen die Echos. Kreisradius = halbe Diagonale des 612 × 580 mm großen Fahrzeugs + 5 cm. Laserversatz +74 mm. Echos strikt innerhalb des Fahrzeugs werden ignoriert.
+- UNKNOWN bedeutet zu geringe Sichtabdeckung. Alle höchstens 5 cm werden 32 Randpunkte außerhalb der Startscheibe mit dem weitesten Echo im jeweiligen 5°-Sektor verglichen. Leere Sektoren bleiben unbekannt. Die Näherung kann Verdeckungen übersehen oder freie Flächen ohne Echo sperren.
+- SPEED bedeutet, dass die Anfangsgeschwindigkeit die Hüllkurve überschreitet. Schon kleine Überschreitungen zählen. Zuerst v und Reglerparameter prüfen. Es gibt keinen Rückgriff auf abgelehnte Pfade.
+
+## Modell und Bewertung
+
+```text
+q = |kappa| [1/m]
+v_wheel = (970 / (735 / 1.42)) / (1 + 0.96 q / 2)
+v_cap = min(0.30, v_wheel, 0.95/q, sqrt(0.60/q)) [m/s]
+v_next² <= v² + 2 a ds
+dt = 2 ds / (v + v_next)
+J = 3 e + 0.30 L + 0.10 T + 0.15 A + 0.04 / (g + 0.05)
+```
+
+735 U/min bei 1,42 m/s liefern den Umrechnungsfaktor für die gemessene Drehzahl. 970 U/min sind der beobachtete Spitzenwert in der langsamen Stufe. Die wirksame Spurweite von 0,96 m und die Gierratengrenze von 0,95 rad/s beruhen auf Odometrie. Der LiDAR ergibt etwa 1,1 m Kurvenradius gegenüber 1,5 m laut Odometrie. Wegen variablem Schlupf entfällt ein fester Korrekturfaktor. Die Diagramme zeigen Plateaus bei ±0,1 und ±0,4 m/s sowie ±0,3 und ±0,4 rad/s. Ein lateraler Messwert von null schließt Schlupf nicht aus. Robot rover enthält den Treiber und das LiDAR-PDF. Die Fahrzeugmaße stammen aus dem Projekt.
+
+Zur Dreipunktkrümmung kommt anfangs 2y/(x²+y²) bei etwa 0,40 m Vorschau. Auf Geraden entfallen die durch q geteilten Grenzen. Die Obergrenze von 0,30 m/s entspricht Pure Pursuit und dominiert meist die Radgrenze. Rückwärtspass vom Stillstand am Ende mit 1 m/s² Bremsverzögerung, dann Vorwärtspass mit 0,8 m/s² Beschleunigung. Diese Werte und 0,60 m/s² Querbeschleunigung sind zu prüfende Annahmen. Gemessen wurden längs etwa 2,6 m/s² beim Anfahren und 3,4 m/s² beim Bremsen.
+
+Kleinstes J gewinnt. e ist der restliche Zielabstand, L die Länge, T die Dauer, A die Summe absoluter Richtungsänderungen in Radiant und g die kleinste Restfreiheit in Metern. Die Gewichte sind empirisch. Bei example.npz ergeben 8 Kollisionen und 2 zulässige Pfade Index 8. Auch V5 wählt hier 8. Eine vollständige Ablehnung wie am Roboter ist noch zu reproduzieren.
+
+Vor der Fahrt TF, Abdeckung, Neuberechnungsrate und Halt bei leerem Pfad prüfen. Der Knoten kann zwischen Berechnungen alte Pfade erneut senden. Latenz, bewegliche Hindernisse, Gierbeschleunigung und reale Regelfehler fehlen im Standardprofil. Zuerst Aufzeichnungen testen, danach auf freier Fläche mit verfügbarem Not-Aus prüfen.
+
+## Offline-Vergleich mit Messdaten
+
+`python scripts/test_fm_offline.py --experimental --k 16 --seed 0` bewertet dieselben Pfade zweimal und zeigt beide Profile des experimentell gewählten Pfades. Das Modell vom 17. Dezember nutzt Odometriewerte der langsamen Stufe, 1,42 m/s, 0,95 rad/s, 2,6 m/s² beim Anfahren und 3,4 m/s² beim Loslassen. Die Radformel bleibt gleich. Die angenommene Querbeschleunigungsgrenze entfällt mangels Messung. Die Raddrehzahl begrenzt bei diesen gerundeten Werten nur nahe 0,67 m⁻¹. Das experimentelle Profil begrenzt den Segmentmittelwert |Δ(vκ)/Δt| auf 2,4 rad/s², den unteren Messwert beim Einlenken (2,4 bis 3,0). Nach lokalen Geschwindigkeitsreduktionen werden die Längsbeschränkungen erneut geprüft. SPEED meldet auch einen unzulässigen Startwert oder fehlende Konvergenz nach 100 Durchläufen. alpha enthält einen Wert je Intervall. Anfangsgierrate laut Modell ist v₀κ₀. Spitzen zwischen Stützstellen, Schlupf und reale Regelung bleiben zu prüfen. Das ROS-Profil bleibt unverändert.
+
+## Quellen und Messdaten
+
+- R. C. Coulter (1992), [Implementation of the Pure Pursuit Path Tracking Algorithm, CMU-RI-TR-92-01](https://publications.ri.cmu.edu/implementation-of-the-pure-pursuit-path-tracking-algorithm), Pure Pursuit.
+- TUM FTM, [trajectory_planning_helpers, calc_vel_profile](https://github.com/TUMFTM/trajectory_planning_helpers/blob/master/README.md), forward/backward solver.
+- SLAMTEC, LD310 RPLIDAR A2M12 v1.1, Robot rover.zip (360°, 12 m), [v1.0 online](https://wiki.slamtec.com/download/attachments/83066883/LD310_SLAMTEC_rplidar_datasheet_A2M12_v1.0_en.pdf).
+- Geschwindigkeitsgrenzen.zip → Geschwindigkeitsgrenzen.md (17.12.2026), Scout_Mini_Messdiagramme.zip (9 PNG).
+- [Collector](../collector/fm_collect.py), [ROS 2](../collector/fm_pfade_node.py), [Pure Pursuit](../FM_Controller/pure_pursuit.py), Scout Mini / TF (V5, 612 × 580 mm, +74 mm), [example.npz](example.npz).

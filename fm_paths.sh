@@ -7,7 +7,7 @@
 #   ./fm_paths.sh --seed -1                        # bei jedem Scan neues Rauschen (Standard: fester Seed 0)
 #   ./fm_paths.sh --goal 1.5 0.0                   # festes Ziel im Fahrzeugframe (x vorne, y links)
 #   ./fm_paths.sh --model FMModell/dummy_untrained # anderes Modell
-#   ./fm_paths.sh --k 10 --auswahl zufall          # andere Auswahlregel, Standard kollisionsfrei (FM_Auswahl_V5/README.md)
+#   ./fm_paths.sh --k 10 --auswahl pfadauswahl     # Standardregel (FM_Auswahl_V5/README.md)
 #
 # Alle Argumente gehen unverändert an collector/fm_pfade_node.py. Ctrl+C beendet.
 set -e

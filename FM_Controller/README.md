@@ -62,6 +62,6 @@ Von Hand:
 
 ## Noch offen
 
-- Die Tempogrenze `v_grenze` der Auswahl (`FM_Auswahl_V5/kollisionsfrei.py`) wird noch nicht genutzt.
+- Das Geschwindigkeitsprofil der [Pfadauswahl](../FM_Auswahl_V5/README.md) dient der Bewertung. Pure Pursuit berechnet die Geschwindigkeit selbst.
 - Grenzen aus dem Fahrtest (langsame Stufe, `docs/fahrtest_maximalwerte_kurvenradius_2026-12-17.md`) sind noch nicht
   eingetragen; der Regler fährt höchstens 0,3 m/s und nur vorwärts (Ziel hinten: erst auf der Stelle drehen).

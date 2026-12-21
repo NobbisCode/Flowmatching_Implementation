@@ -7,7 +7,7 @@ Zu jedem neuen Scan:
   2. Nur wenn sich etwas geändert hat (Ziel, Bewegung, Tempo oder Lidar, siehe neu_noetig): K Pfade ziehen. Sonst bleiben
      die letzten Pfade stehen, fest am Boden (Frame odom). Mit --immer wird bei jedem Scan neu gezogen.
      Modell (Standard: FMModell/10_mix_v3b_512x4, trainiert; zum Vergleich --model FMModell/dummy_untrained)
-  3. Zu neuen Pfaden wählt die Auswahl (FM_Auswahl_V5/<name>.py, Standard kollisionsfrei) einen aus, siehe FM_Auswahl_V5/README.md
+  3. Zu neuen Pfaden wählt die Auswahl (FM_Auswahl_V5/<name>.py, Standard pfadauswahl) einen aus, siehe FM_Auswahl_V5/README.md
   4. Pfade als Linien auf /fm_paths senden (visualization_msgs/MarkerArray, Zeitstempel des Scans):
      der gewählte dick und deckend (Namespace fm_auswahl), die anderen dünn und blass (fm_paths)
      Würde der gewählte Pfad später kollidieren: roter Punkt an der Stelle, darüber die Tempogrenze (fm_kollision)
@@ -53,7 +53,7 @@ from fm_netz_test import load_model_module
 
 ODOM_FRAME = "odom"
 AUSWAHL_ORDNER = Path(__file__).resolve().parent.parent / "FM_Auswahl_V5"
-STANDARD_AUSWAHL = "kollisionsfrei"
+STANDARD_AUSWAHL = "pfadauswahl"
 LIDAR_Z = 0.12      # m, Höhe der gelben Punkte in RViz: über dem roten /scan (Lidar sitzt auf 0,08 m)
 LIDAR_X = 0.074     # m, Lidar vor der Fahrzeugmitte (TF base_link -> laser_frame, wie im Training)
 
@@ -105,7 +105,7 @@ def lade_auswahl(name):
     """Funktion waehle(wege, paket) aus FM_Auswahl_V5/<name>.py."""
     datei = AUSWAHL_ORDNER / f"{name}.py"
     if not datei.is_file():
-        da = ", ".join(sorted(f.stem for f in AUSWAHL_ORDNER.glob("*.py")))
+        da = ", ".join(sorted(f.stem for f in AUSWAHL_ORDNER.glob("*.py") if not f.stem.startswith("test_")))
         raise SystemExit(f"Auswahl nicht gefunden: {datei} (vorhanden: {da})")
     spec = importlib.util.spec_from_file_location(f"auswahl_{name}", datei)
     mod = importlib.util.module_from_spec(spec)
@@ -182,7 +182,7 @@ class PfadeNode(Collector):
                     + ", ".join(f"{g} {n}" for g, n in self.gruende.items())) if self.t_net else "nichts geändert"
             self.get_logger().info(f"{self.n_scans} Scans, {len(self.t_net)}-mal neu berechnet ({netz}), "
                                    f"Ziel im Fahrzeugframe ({goal[0]:+.2f}, {goal[1]:+.2f}) m, "
-                                   f"gewählter Pfad: {self.gewaehlt}"
+                                   f"gewählter Pfad: {self.gewaehlt if self.gewaehlt is not None else 'keiner'}"
                                    + (f" ({info})" if (info := getattr(self.waehle, "info", "")) else ""))
             self.t_net, self.t_last_log, self.n_scans, self.gruende = [], time.time(), 0, {}
 
