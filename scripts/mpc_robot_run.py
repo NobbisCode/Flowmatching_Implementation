@@ -131,6 +131,24 @@ class ScoutMPCNode(Node):
         self.fm_path_rx = time.monotonic()
         self.fm_path_seq += 1
 
+    def wait_for_fresh_fm_path(self, timeout_sec):
+        """Stop while waiting briefly for a valid path after an FM gap."""
+        deadline = time.monotonic() + timeout_sec
+        next_stop = 0.0
+        while rclpy.ok():
+            self.spin_some()
+            now = time.monotonic()
+            if (self.fm_path is not None and self.fm_path_rx is not None and
+                    now - self.fm_path_rx <= self.args.fm_timeout):
+                return self.fm_path.copy(), self.fm_path_seq
+            if now >= deadline:
+                break
+            if now >= next_stop:
+                self.publish_cmd(0.0, 0.0)
+                next_stop = now + 0.10
+            time.sleep(0.02)
+        return None, self.fm_path_seq
+
     def spin_some(self):
         rclpy.spin_once(self, timeout_sec=0.0)
 
@@ -582,7 +600,9 @@ def build_cli():
     p.add_argument("--scan-topic", default="/scan")
     p.add_argument("--fm-topic", default="/fm_path")
     p.add_argument("--fm-timeout", type=float, default=1.0,
-                   help="Anhalten, wenn der ausgewählte FM-Pfad älter ist [s]")
+                   help="Alter, ab dem ein FM-Pfad als veraltet gilt [s]")
+    p.add_argument("--fm-wait-timeout", type=float, default=3.0,
+                   help="Bei leerem/veraltetem FM-Pfad anhalten und so lange auf einen frischen Pfad warten [s]")
     p.add_argument("--map-frame", default="map")
     p.add_argument("--base-frame", default="")
 
@@ -626,6 +646,8 @@ def main():
         raise SystemExit("--obstacle-stop muss positiv sein.")
     if args.fm_timeout <= 0.0:
         raise SystemExit("--fm-timeout muss positiv sein.")
+    if args.fm_wait_timeout <= 0.0:
+        raise SystemExit("--fm-wait-timeout muss positiv sein.")
     if args.recovery_history <= 0.0 or args.recovery_max_time <= 0.0:
         raise SystemExit("--recovery-history und --recovery-max-time müssen positiv sein.")
     if not (0.0 < args.recovery_speed <= 0.30):
@@ -700,6 +722,8 @@ def main():
         print(f"Max. v:             {args.vmax:.2f} m/s")
         print(f"Max. omega:         {args.wmax:.2f} rad/s")
         print(f"LiDAR Front-Stop:   {args.obstacle_stop:.2f} m")
+        if args.fm:
+            print(f"FM-Pfad-Wartezeit:  {args.fm_wait_timeout:.1f} s")
         print("Pfadprüfung:        FM-Pfad kommt aus /fm_paths" if args.fm else
               "Pfadprüfung:        keine belegte Karten-Zelle auf der Mittellinie gefunden")
         if args.track_width > 0.0:
@@ -790,8 +814,23 @@ def main():
                 if args.fm:
                     if (node.fm_path is None or node.fm_path_rx is None or
                             time.monotonic() - node.fm_path_rx > args.fm_timeout):
-                        reason = "NOT-STOPP: kein frischer ausgewählter FM-Pfad"
-                        break
+                        gap = "leer" if node.fm_path is None else "veraltet"
+                        print(f"\nFM-Pfad {gap}; sende Nullgeschwindigkeit und warte "
+                              f"maximal {args.fm_wait_timeout:.1f} s auf einen frischen Pfad ...")
+                        recovered_path, recovered_seq = node.wait_for_fresh_fm_path(
+                            args.fm_wait_timeout
+                        )
+                        if recovered_path is None:
+                            reason = ("NOT-STOPP: seit "
+                                      f"{args.fm_wait_timeout:.1f} s kein frischer ausgewählter FM-Pfad")
+                            break
+                        path_map = recovered_path
+                        controller.set_path(path_map, preserve_control=False)
+                        last_fm_seq = recovered_seq
+                        if viz is not None:
+                            viz.publish_reference(path_map)
+                        print("Frischer FM-Pfad empfangen; MPC setzt die Fahrt fort.")
+                        continue
                     if node.fm_path_seq != last_fm_seq:
                         path_map = np.asarray(node.fm_path, dtype=float)
                         controller.set_path(path_map, preserve_control=True)
