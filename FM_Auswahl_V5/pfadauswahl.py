@@ -114,8 +114,12 @@ def evaluate(path, goal, cloud, reach, initial, limits=CONTROLLER):
     if s[-1] < .05 or s[-1] > 15 or lengths.max() > .5:
         return dict(status="GAP")
     end = np.linalg.norm(goal - p[-1])
-    if end >= np.linalg.norm(goal) or p[1, 0] <= 0:
+    if end >= np.linalg.norm(goal):
         return dict(status="NO_PROGRESS")
+    # Ein Pfad hinter dem Fahrzeug wird nach einer Drehung vorwärts verfolgt.
+    # Für ein Ziel vor dem Fahrzeug bleibt ein Rückwärtsstart unzulässig.
+    if goal[0] > 0 and p[1, 0] <= 0:
+        return dict(status="BACKWARD_START")
     # FM pads short paths with noisy samples near the endpoint. Keep all
     # segments for collision checks, ignore terminal jitter in dynamics.
     last = np.flatnonzero(np.linalg.norm(p - p[-1], axis=1) > .04)
@@ -156,7 +160,8 @@ STATUS_DE = {
     "OK": "Zulässig",
     "INVALID": "Ungültige Pfaddaten",
     "GAP": "Unzulässige Pfadlänge oder Punktabstände",
-    "NO_PROGRESS": "Kein Zielfortschritt oder Rückwärtsstart",
+    "NO_PROGRESS": "Kein Zielfortschritt",
+    "BACKWARD_START": "Rückwärtsstart bei Ziel vor dem Fahrzeug",
     "REVERSAL": "Richtungswechsel über 90°",
     "COLLISION": "Kollision",
     "SPEED": "Kein zulässiges Geschwindigkeitsprofil",

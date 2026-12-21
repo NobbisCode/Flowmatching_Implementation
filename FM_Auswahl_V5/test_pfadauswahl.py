@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 import numpy as np
 from FM_Auswahl_V5 import pfadauswahl as fm
+from FM_Controller.pure_pursuit import PurePursuitCore
 
 
 class Selection(unittest.TestCase):
@@ -10,6 +11,50 @@ class Selection(unittest.TestCase):
         self.scan = np.full(1450, 5.)
         self.pkg = dict(goal=[1.5, 0], ranges_grid=self.scan)
         self.line = np.column_stack((np.arange(1, 16)*.1, np.zeros(15)))
+
+    def test_rear_goal_turn_then_drive(self):
+        for goal in ((-1.5, 0.), (-1., .3), (-1., -.3), (-.30, 0.)):
+            with self.subTest(goal=goal):
+                path = np.linspace([0., 0.], goal, 16)
+                self.pkg["goal"] = goal
+                self.assertEqual(fm.waehle([path[1:]], self.pkg), 0)
+                ppc = PurePursuitCore(v_max=.10, w_max=.30)
+                ppc.set_path(path)
+                v, w, state = ppc.compute(0., 0., 0.)
+                self.assertFalse(state["done"])
+                self.assertEqual(v, 0.)
+                self.assertAlmostEqual(abs(w), .30)
+                if goal[1]:
+                    self.assertGreater(w*goal[1], 0.)
+                yaw = np.arctan2(goal[1], goal[0])
+                v, w, state = ppc.compute(0., 0., yaw)
+                self.assertGreater(v, 0.)
+                self.assertAlmostEqual(w, 0.)
+                for x, y in path[1:]:
+                    v, w, state = ppc.compute(x, y, yaw)
+                    self.assertGreaterEqual(v, 0.)
+                    if state["done"]:
+                        break
+                self.assertTrue(state["done"])
+                self.assertEqual((v, w), (0., 0.))
+
+    def test_rear_obstacle_and_blind_sector(self):
+        self.pkg["goal"] = [-1.5, 0.]
+        self.scan[725] = .8
+        self.assertIsNone(fm.waehle([-self.line], self.pkg))
+        self.assertEqual(fm.waehle.rows[0]["status"], "COLLISION")
+        self.scan[650:800] = np.inf
+        self.assertIsNone(fm.waehle([-self.line], self.pkg))
+        self.assertEqual(fm.waehle.rows[0]["status"], "UNKNOWN")
+
+    def test_front_goal_and_overshoot(self):
+        path = self.line.copy()
+        path[0, 0] = -.05
+        self.assertIsNone(fm.waehle([path], self.pkg))
+        self.assertEqual(fm.waehle.rows[0]["status"], "BACKWARD_START")
+        ppc = PurePursuitCore()
+        ppc.set_path([(0., 0.), (.3, 0.)])
+        self.assertTrue(ppc.compute(.45, 0., 0.)[2]["done"])
 
     def test_recording(self):
         with np.load(Path(__file__).parent / "example.npz") as data:

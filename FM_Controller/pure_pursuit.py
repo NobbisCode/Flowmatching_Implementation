@@ -161,7 +161,10 @@ class PurePursuitCore:
         goal_dist = math.hypot(gx - x, gy - y)
         remaining = (n - 1 - self.idx) * self.spacing
         goal_xr = math.cos(yaw) * (gx - x) + math.sin(yaw) * (gy - y)
-        if remaining < self.lookahead and (goal_dist < self.goal_tol or goal_xr < 0.0):
+        # Bei kurzen Pfaden kann das Ziel schon am Start hinter dem Roboter
+        # liegen. Erst nach Fortschritt auf dem Pfad ist ein Überfahren möglich.
+        passed_goal = self.idx > 0 and goal_xr < 0.0
+        if remaining < self.lookahead and (goal_dist < self.goal_tol or passed_goal):
             return 0.0, 0.0, {"done": True, "cte": cross_track, "look": (gx, gy)}
 
         # 3) Lookahead point: first point at least `lookahead` away.

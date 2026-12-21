@@ -38,10 +38,20 @@ Der vorhandene Loader erwartet dieses Verzeichnis. Das Modul arbeitet unabhängi
 waehle(wege, paket) erhält K × N × 2 Punkte in Metern (x vorwärts, y links), goal im selben Bezugssystem, ranges_grid über 360° (1450 Strahlen ab +x gegen den Uhrzeigersinn, inf ohne Echo) und v in m/s (offline standardmäßig 0). Rückgabe ist der nullbasierte Index oder None. waehle.info, waehle.rows[i] und waehle.profile (s, xy, kappa, v, t, omega, alpha in SI) werden bei jedem Aufruf ersetzt.
 
 - INVALID_INPUT, INVALID_SCAN, INVALID und EMPTY kennzeichnen unbrauchbare oder fehlende Daten.
-- GAP bedeutet Länge außerhalb 0,05–15 m oder Sprung über 0,50 m. NO_PROGRESS verlangt einen Start nach vorne und geringeren Zielabstand am Ende. REVERSAL bedeutet Richtungswechsel über 90°. Für die Dynamik werden letzte Punkte innerhalb von 4 cm um den Endpunkt zusammengefasst.
+- GAP bedeutet Länge außerhalb 0,05–15 m oder Sprung über 0,50 m. NO_PROGRESS bedeutet, dass der Zielabstand am Ende nicht kleiner ist. BACKWARD_START sperrt einen Start mit x ≤ 0 bei einem Ziel vor dem Fahrzeug. REVERSAL bedeutet Richtungswechsel über 90°. Für die Dynamik werden letzte Punkte innerhalb von 4 cm um den Endpunkt zusammengefasst.
 - COLLISION prüft alle Originalsegmente ab Ursprung gegen die Echos. Kreisradius = halbe Diagonale des 612 × 580 mm großen Fahrzeugs + 5 cm. Laserversatz +74 mm. Echos strikt innerhalb des Fahrzeugs werden ignoriert.
 - UNKNOWN bedeutet zu geringe Sichtabdeckung. Alle höchstens 5 cm werden 32 Randpunkte außerhalb der Startscheibe mit dem weitesten Echo im jeweiligen 5°-Sektor verglichen. Leere Sektoren bleiben unbekannt. Die Näherung kann Verdeckungen übersehen oder freie Flächen ohne Echo sperren.
 - SPEED bedeutet, dass die Anfangsgeschwindigkeit die Hüllkurve überschreitet. Schon kleine Überschreitungen zählen. Zuerst v und Reglerparameter prüfen. Es gibt keinen Rückgriff auf abgelehnte Pfade.
+
+## Ziele hinter dem Fahrzeug
+
+Bei einem seitlichen oder rückwärtigen Ziel (x ≤ 0 in base_link) darf der erste Pfadpunkt hinter dem Roboter liegen. Kollisionsprüfung, Sichtprüfung und Zielfortschritt bleiben aktiv. Bei einem Winkelfehler zum Vorschaupunkt über 1 rad dreht Pure Pursuit auf der Stelle und fährt anschließend vorwärts. Auch bei kurzen Pfaden gilt ein hinter dem Fahrzeug liegendes Ziel erst nach Pfadfortschritt als überfahren. Die Zielschwelle des ROS-Planers bleibt 0,20 m. Die geschätzte Fahrzeit enthält die anfängliche Drehung nicht.
+
+Offline-Test mit Modell 10 und Scan 380
+
+```bash
+python scripts/test_fm_offline.py --goal -1.5 0 --k 30 --seed 0
+```
 
 ## Modell und Bewertung
 
